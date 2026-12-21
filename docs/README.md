@@ -4,6 +4,22 @@
 
 ---
 
+## 当前产品资料
+
+- [客户版产品手册](PRODUCT_MANUAL.md) 以示例账号演示成本归因、降本核验、合同复核、资金计划与月结，含桌面操作截图。
+
+### 生成客户版手册
+
+在项目根目录运行以下命令。第一步需要 markdown-it-py，生成包含图片的独立 HTML。第二步使用前端项目的 Playwright 和本机 Chrome，检查目录、搜索、配图和分页后输出 PDF。最后一步用 pypdf 校正中文检索文本并核对页码与内部链接。
+
+```sh
+.venv/bin/python scripts/build_customer_manual.py
+node scripts/print_customer_manual.cjs
+.venv/bin/python scripts/check_manual_pdf.py
+```
+
+交付文件为 `output/pdf/CloudLens-Product-Manual.html` 和 `output/pdf/CloudLens-Product-Manual.pdf`。正文见 `PRODUCT_MANUAL.md`，配图和版式见 `manual/`。更新截图时使用隔离的示例数据，复核橙色标注的位置。
+
 ## 📖 快速导航
 
 ### 🚀 快速开始
