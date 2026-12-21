@@ -3,6 +3,7 @@
 import { useEffect, useState, useRef } from "react"
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
+import { CostLinks } from "@/components/savings/follow-up"
 import { DashboardLayout } from "@/components/layout/dashboard-layout"
 import { useAccount } from "@/contexts/account-context"
 import { useLocale } from "@/contexts/locale-context"
@@ -38,6 +39,7 @@ interface Budget {
 }
 
 interface BudgetStatus {
+  products?: string[]
   budget_id: string
   spent: number
   remaining: number
@@ -244,6 +246,7 @@ export default function BudgetsPage() {
 
   return (
     <DashboardLayout>
+      <CostLinks />
       {ConfirmComponent}
       <div className="p-6 md:p-8 max-w-[1600px] mx-auto space-y-6">
         <div className="flex items-center justify-between">
@@ -416,6 +419,14 @@ export default function BudgetsPage() {
                       </div>
                     )}
 
+                    {status && <div className="text-sm text-muted-foreground">
+                      {status.predicted_spend==null ? "完整账单不足，暂不预测" : "按已结束账单日均值预测，未计入今天"}
+                      {(status.usage_rate>=100 || (status.predicted_overspend || 0)>0 || status.alerts_triggered.length>0) &&
+                        <div className="mt-2 flex flex-wrap gap-3 text-amber-700">
+                          优先排查支出最高的产品
+                          {status.products?.map(product=><a key={product} className="underline" href={`/a/${encodeURIComponent(currentAccount || "")}/optimization?product=${encodeURIComponent(product)}`}>{product} · 查看降本建议</a>)}
+                        </div>}
+                    </div>}
                     {/* 告警状态 */}
                     {status && status.alerts_triggered && status.alerts_triggered.length > 0 && (
                       <div className="flex items-center gap-2 p-4 bg-orange-500/10 border border-orange-500/20 rounded-lg">
@@ -550,6 +561,10 @@ function BudgetEditor({
   const [startDate, setStartDate] = useState(
     budget?.start_date ? budget.start_date.split("T")[0] : new Date().toISOString().split("T")[0]
   )
+  const [filter, setFilter] = useState<string>(() => {
+    if (!budget?.service_filter) return budget?.tag_filter || ""
+    try { return JSON.parse(budget.service_filter).services.join(",") } catch { return "" }
+  })
   const [alerts, setAlerts] = useState<AlertThreshold[]>(budget?.alerts || [])
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -559,6 +574,8 @@ function BudgetEditor({
       amount,
       period,
       type,
+      service_filter: type==="service" ? JSON.stringify({services:filter.split(/[,，]/).map(s=>s.trim()).filter(Boolean)}) : null,
+      tag_filter: type==="tag" ? filter.trim() : null,
       start_date: `${startDate}T00:00:00`,
       alerts
     })
@@ -605,7 +622,7 @@ function BudgetEditor({
                 value={amount}
                 onChange={(e) => setAmount(parseFloat(e.target.value) || 0)}
                 required
-                min="0"
+                min="0.01"
                 step="0.01"
                 className="w-full px-4 py-2.5 rounded-lg border border-input/50 bg-background/60 backdrop-blur-sm focus:ring-2 focus:ring-primary/50 focus:border-primary transition-all"
               />
@@ -628,13 +645,16 @@ function BudgetEditor({
               <label className="text-sm font-medium mb-2 block">{t.budget.budgetType}</label>
               <select
                 value={type}
-                onChange={(e) => setType(e.target.value)}
+                onChange={(e) => { setFilter(""); setType(e.target.value) }}
                 className="w-full px-4 py-2.5 rounded-lg border border-input/50 bg-background/60 backdrop-blur-sm focus:ring-2 focus:ring-primary/50 focus:border-primary transition-all"
               >
                 <option value="total">{t.budget.scope.total}</option>
                 <option value="tag">{t.budget.scope.tag}</option>
                 <option value="service">{t.budget.scope.service}</option>
               </select>
+              {type!=="total" && <input required pattern=".*[^,，\s].*" className="mt-2 border rounded p-2 w-full bg-background"
+                placeholder={type==="service"?"账单产品名称，多个用逗号分隔":"账单标签包含的文本"}
+                value={filter} onChange={e=>setFilter(e.target.value)}/>}
             </div>
 
             <div>

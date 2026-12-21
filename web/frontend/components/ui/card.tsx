@@ -9,11 +9,7 @@ const Card = React.forwardRef<
     <div
         ref={ref}
         className={cn(
-            // Finout 风格：圆角12px，半透明背景，轻微阴影，hover时加深并上浮
-            "rounded-[12px] border border-[rgba(255,255,255,0.08)] bg-[rgba(15,15,20,0.8)] backdrop-blur-[20px] text-card-foreground",
-            "shadow-[0_2px_8px_rgba(0,0,0,0.15)]",
-            "transition-all duration-200 ease-out",
-            "hover:shadow-[0_8px_24px_rgba(0,0,0,0.3)] hover:-translate-y-[2px] hover:border-[rgba(255,255,255,0.12)]",
+            "cl-panel text-card-foreground min-w-0",
             className
         )}
         {...props}

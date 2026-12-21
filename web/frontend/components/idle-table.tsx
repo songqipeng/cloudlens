@@ -181,14 +181,7 @@ export function IdleTable({ data, scanning = false, scanProgress = null }: IdleT
         </CardHeader>
         <CardContent>
           <div className="flex flex-col items-center justify-center h-64 text-muted-foreground">
-            <div className="w-16 h-16 mb-4 rounded-full bg-emerald-500/10 flex items-center justify-center">
-              <svg className="w-8 h-8 text-emerald-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
-              </svg>
-            </div>
-            <p className="text-base font-medium text-foreground">{locale === 'zh' ? '暂无闲置资源' : 'No Idle Resources'}</p>
-            <p className="text-sm mt-1 opacity-70">{locale === 'zh' ? '所有资源运行正常' : 'All resources are running normally'}</p>
-            <p className="text-xs mt-3 text-muted-foreground/80 max-w-md text-center">{t.dashboard.idleEmptyHint}</p>
+            <p>{locale === 'zh' ? '暂无闲置记录，请扫描后核对监控覆盖情况' : 'No idle records. Scan to check monitoring coverage.'}</p>
           </div>
         </CardContent>
       </Card>

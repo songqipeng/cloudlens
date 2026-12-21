@@ -119,7 +119,7 @@ def display_idle_results(idle_instances):
 def analyze_renewal(account, days):
     """续费提醒 - 检查即将到期的包年包月资源"""
     from datetime import datetime, timedelta
-    from cloudlens.providers.aliyun.provider import AliyunProvider
+    from cloudlens.core.provider_factory import get_provider
 
     console.print(f"[cyan]⏰ 检查未来 {days} 天内到期的资源...[/cyan]")
 
@@ -136,24 +136,18 @@ def analyze_renewal(account, days):
         return
 
     # 创建Provider
-    provider = AliyunProvider(
-        account_name=account_config.name,
-        access_key=account_config.access_key_id,
-        secret_key=account_config.access_key_secret,
-        region=account_config.region,
-    )
+    provider = get_provider(account_config, account_config.region)
 
     # 获取资源
     instances = provider.list_instances()
 
     # 筛选即将到期的
     expiring = []
-    cutoff_date = datetime.now() + timedelta(days=days)
-
     for inst in instances:
         if inst.charge_type == "PrePaid" and inst.expired_time:
-            if inst.expired_time <= cutoff_date:
-                remaining = (inst.expired_time - datetime.now()).days
+            now = datetime.now(inst.expired_time.tzinfo)
+            remaining = (inst.expired_time.date() - now.date()).days
+            if inst.expired_time >= now and remaining <= days:
                 expiring.append(
                     {
                         "id": inst.id,
@@ -350,38 +344,6 @@ def analyze_forecast(account, days, export):
         console.print(f"\n[bold green]✓ 预测报告已导出:[/bold green] {filepath}")
         if os.name == 'posix':
             os.system(f"open '{filepath}'")
-        console.print("\n提示:")
-        console.print("  • 需要至少30天的历史数据才能进行预测")
-        console.print("  • 请多次运行 'cl analyze cost' 积累数据")
-        console.print("  • 建议设置定时任务每天记录成本")
-        return
-
-    # 显示预测结果
-    console.print(Panel.fit(
-        f"[bold cyan]账号:[/bold cyan] {report['account']}\n"
-        f"[bold yellow]预测周期:[/bold yellow] {report['forecast_period']}\n"
-        f"[bold green]预测总成本:[/bold green] ¥{report['predicted_total_cost']:,.2f}\n"
-        f"[bold blue]日均成本:[/bold blue] ¥{report['predicted_avg_daily_cost']:,.2f}\n"
-        f"[bold]增长率:[/bold] {report['growth_rate']:+.2f}%",
-        title=f"📈 {report['model_type'].upper()}模型预测结果"
-    ))
-
-    # 显示趋势提示
-    if report['growth_rate'] > 20:
-        console.print("\n[bold red]⚠️  警告: 成本增长率较高 (+{:.1f}%)[/bold red]".format(report['growth_rate']))
-        console.print("建议:")
-        console.print("  • 检查是否有闲置资源")
-        console.print("  • 考虑使用预留实例降低成本")
-        console.print("  • 优化资源规格配置")
-    elif report['growth_rate'] > 10:
-        console.print("\n[yellow]提示: 成本呈上升趋势 (+{:.1f}%)[/yellow]".format(report['growth_rate']))
-    else:
-        console.print("\n[green]✓ 成本增长在可控范围内[/green]")
-
-    console.print(f"\n[dim]模型类型: {report['model_type']}[/dim]")
-    if report['model_type'] == 'simple':
-        console.print("[dim]提示: 安装Prophet可获得更准确的预测[/dim]")
-        console.print("[dim]  pip install prophet[/dim]")
 
 
 @analyze.command("cost")
@@ -394,7 +356,7 @@ def analyze_cost(account, days, trend, export):
     """成本分析 - 分析资源成本结构和趋势"""
     from cloudlens.core.cost_analyzer import CostAnalyzer
     from cloudlens.core.cost_trend_analyzer import CostTrendAnalyzer
-    from cloudlens.providers.aliyun.provider import AliyunProvider
+    from cloudlens.core.provider_factory import get_provider
     from rich.table import Table
     from rich.panel import Panel
     import os
@@ -414,12 +376,7 @@ def analyze_cost(account, days, trend, export):
         return
 
     # 创建Provider
-    provider = AliyunProvider(
-        account_name=account_config.name,
-        access_key=account_config.access_key_id,
-        secret_key=account_config.access_key_secret,
-        region=account_config.region,
-    )
+    provider = get_provider(account_config, account_config.region)
 
     # 获取资源
     with Progress() as progress:
@@ -430,11 +387,18 @@ def analyze_cost(account, days, trend, export):
         progress.update(task, advance=1)
         redis_list = provider.list_redis()
         progress.update(task, advance=1)
-        slb_list = provider.list_slb()
+        slb_list = provider.list_slb() if hasattr(provider, "list_slb") else []
         progress.update(task, advance=1)
 
     all_resources = instances + rds_list + redis_list + slb_list
     
+    from cloudlens.core.cost_analyzer import CostAnalyzer
+    renewal=CostAnalyzer.analyze_renewal_costs(instances)
+    console.print("[bold]续费成本分析 · 未来 30 天[/bold]")
+    for item in renewal["expiring_soon"]:
+        if item["days_left"]>=0:
+            console.print(f"{item['id']} · {item['expire_date']}")
+
     # 记录成本快照
     analyzer = CostTrendAnalyzer()
     snapshot = analyzer.record_cost_snapshot(account_config.name, all_resources)
@@ -667,7 +631,7 @@ def analyze_cost(account, days, trend, export):
 def analyze_tags(account):
     """标签治理 - 检查资源标签合规性"""
     from cloudlens.core.tag_analyzer import TagAnalyzer
-    from cloudlens.providers.aliyun.provider import AliyunProvider
+    from cloudlens.core.provider_factory import get_provider
 
     console.print("[cyan]🏷️  分析资源标签合规性...[/cyan]")
 
@@ -682,24 +646,23 @@ def analyze_tags(account):
         return
 
     # 创建Provider
-    provider = AliyunProvider(
-        account_name=account_config.name,
-        access_key=account_config.access_key_id,
-        secret_key=account_config.access_key_secret,
-        region=account_config.region,
-    )
+    provider = get_provider(account_config, account_config.region)
 
     # 获取资源
     instances = provider.list_instances()
 
     # 分析标签
     analyzer = TagAnalyzer()
-    untagged = []
+    coverage=analyzer.analyze_tag_coverage(instances)
+    console.print(f"标签覆盖率 {coverage['coverage_rate']:.1f}%")
+    if not instances:
+        return
+    untagged = [dict(id=x.id,name=x.name or "-") for x in coverage.get("untagged_resources",[])]
     incomplete_tags = []
 
     for inst in instances:
         if not inst.tags or len(inst.tags) == 0:
-            untagged.append({"id": inst.id, "name": inst.name or "-"})
+            continue
         elif not all(k in inst.tags for k in ["env", "project"]):
             incomplete_tags.append({"id": inst.id, "name": inst.name or "-", "tags": inst.tags})
 
@@ -962,7 +925,7 @@ def analyze_security(account, cis, export):
     """安全合规 - 检查公网暴露、安全组、CIS Benchmark等"""
     from cloudlens.core.cis_compliance import CISBenchmark
     from cloudlens.core.services.analysis_service import AnalysisService
-    from cloudlens.providers.aliyun.provider import AliyunProvider
+    from cloudlens.core.provider_factory import get_provider
     from rich.table import Table
     from rich.panel import Panel
     import os
@@ -981,37 +944,27 @@ def analyze_security(account, cis, export):
         return
 
     # 创建Provider
-    provider = AliyunProvider(
-        account_name=account_config.name,
-        access_key=account_config.access_key_id,
-        secret_key=account_config.access_key_secret,
-        region=account_config.region,
-    )
+    provider = get_provider(account_config, account_config.region)
 
     # 获取所有区域
-    all_regions = AnalysisService._get_all_regions(
-        account_config.access_key_id,
-        account_config.access_key_secret
-    )
+    all_regions = AnalysisService.regions_for(account_config)
     
     all_instances = []
     all_rds = []
     all_redis = []
     all_slb = []
     all_nat = []
+    all_eips = []
 
     # 获取资源
     with Progress() as progress:
         task = progress.add_task("[cyan]全区域资源扫描...", total=len(all_regions))
         for region in all_regions:
             try:
-                region_provider = AliyunProvider(
-                    account_name=account_config.name,
-                    access_key=account_config.access_key_id,
-                    secret_key=account_config.access_key_secret,
-                    region=region,
-                )
+                region_provider = get_provider(account_config, region)
                 
+                if hasattr(region_provider,"list_eip"):
+                    all_eips.extend(region_provider.list_eip())
                 # 快速检查
                 if region_provider.check_instances_count() > 0:
                     all_instances.extend(region_provider.list_instances())
@@ -1029,6 +982,9 @@ def analyze_security(account, cis, export):
 
     all_resources = all_instances + all_rds + all_redis + all_slb + all_nat
     
+    from cloudlens.core.security_compliance import SecurityComplianceAnalyzer
+    for ip in SecurityComplianceAnalyzer.analyze_eip_usage(all_eips)["unbound_eips"]:
+        console.print("未绑定 EIP · "+str(ip.get("id")))
     # 基础安全检查
     public_exposed = []
     for resource in all_resources:
@@ -1037,7 +993,7 @@ def analyze_security(account, cis, export):
 
     console.print(Panel.fit(
         f"[bold cyan]总资源数:[/bold cyan] {len(all_resources)}\n"
-        f"[bold yellow]公网暴露:[/bold yellow] {len(public_exposed)} ({len(public_exposed)/len(all_resources)*100:.1f}%)",
+        f"[bold yellow]公网暴露:[/bold yellow] {len(public_exposed)} ({len(public_exposed)/max(1,len(all_resources))*100:.1f}%)",
         title="📊 基础安全统计"
     ))
 

@@ -50,6 +50,9 @@ export interface Translations {
     customDashboards: string
     discountAnalysis: string
     virtualTags: string
+    alerts: string
+    costAllocation: string
+    aiOptimizer: string
     security: string
     optimization: string
     reports: string
@@ -70,6 +73,9 @@ export interface Translations {
     monthlyEstimate: string
     costTrend: string
     comparedToLastMonth: string
+    comparedToSamePeriod: string
+    netTotal: string
+    avgNet: string
     idleResources: string
     suggestHandle: string
     totalResources: string
@@ -79,6 +85,10 @@ export interface Translations {
     resourceTagCompleteness: string
     savingsPotential: string
     monthlySavingsPotential: string
+    halfWindowTrend: string
+    refundTotal: string
+    spendTotal: string
+    minDailySpend: string
     costTrendChart: string
     idleResourcesTable: string
     idleEmptyHint: string
@@ -728,6 +738,7 @@ export interface Translations {
     impact: string
     shareOfChange: string
     products: string
+    status: string
     highPriority: string
     mediumPriority: string
     lowPriority: string
@@ -950,6 +961,9 @@ const en: Translations = {
     customDashboards: 'Custom Dashboards',
     discountAnalysis: 'Discount Analysis',
     virtualTags: 'Virtual Tags',
+    alerts: 'Alerts',
+    costAllocation: 'Cost Allocation',
+    aiOptimizer: 'AI Optimizer',
     security: 'Security',
     optimization: 'Optimization',
     reports: 'Reports',
@@ -968,15 +982,22 @@ const en: Translations = {
     monthlyEstimate: 'Monthly Estimated Expense',
     costTrend: 'Cost Trend',
     comparedToLastMonth: 'Compared to Last Month',
+    comparedToSamePeriod: 'Vs same days last month',
+    netTotal: '30-day net',
+    avgNet: 'Average daily net',
     idleResources: 'Idle Resources',
     suggestHandle: 'Suggest Handle Soon',
     totalResources: 'Total Resources',
-    alertCount: 'Alerts',
-    needAttention: 'Need Attention',
+    alertCount: 'Security issues',
+    needAttention: 'Exposure and similar. See Security.',
     tagCoverage: 'Tag Coverage',
     resourceTagCompleteness: 'Resource Tag Completeness',
     savingsPotential: 'Savings Potential',
-    monthlySavingsPotential: 'Monthly Savings Potential',
+    monthlySavingsPotential: 'Annualized estimate; categories may overlap',
+    halfWindowTrend: 'First vs second half of 30 days',
+    refundTotal: 'Refunds in range',
+    spendTotal: 'Spend in range',
+    minDailySpend: 'Lowest daily spend',
     costTrendChart: 'Cost Trend',
     idleResourcesTable: 'Idle Resources',
     idleEmptyHint: 'Idle detection uses cloud monitoring (e.g. CPU/memory). Click "Scan" above to run a scan; if already scanned, this means no idle resources or utilization is normal.',
@@ -1253,6 +1274,7 @@ const en: Translations = {
     impact: 'Impact',
     shareOfChange: 'Share of change',
     products: 'Top product movers',
+    status: 'Status',
     highPriority: 'High',
     mediumPriority: 'Medium',
     lowPriority: 'Low',
@@ -1580,7 +1602,7 @@ const en: Translations = {
     title: 'Virtual Tags',
     description: 'Create virtual tags through rule engine for cost allocation and grouping without modifying actual cloud resource tags',
     noTags: 'No virtual tags yet',
-    noTagsDesc: 'Click "Create Tag" above to create your first virtual tag',
+    noTagsDesc: 'Virtual tags group resources that have no cloud tags. Create a matching rule to start.',
     noMatchTags: 'No matching tags found',
     tryOtherKeywords: 'Try other search terms',
     createTag: 'Create Tag',
@@ -1807,6 +1829,9 @@ const zh: Translations = {
     customDashboards: '自定义仪表盘',
     discountAnalysis: '折扣分析',
     virtualTags: '虚拟标签',
+    alerts: '告警',
+    costAllocation: '成本分配',
+    aiOptimizer: 'AI 优化',
     security: '安全',
     optimization: '省钱机会',
     reports: '报告',
@@ -1825,15 +1850,22 @@ const zh: Translations = {
     monthlyEstimate: '本月预估支出',
     costTrend: '成本趋势',
     comparedToLastMonth: '较上月',
+    comparedToSamePeriod: '较上月同期',
+    netTotal: '近30日净额',
+    avgNet: '日均净额',
     idleResources: '闲置资源',
     suggestHandle: '建议尽快处理',
     totalResources: '资源总数',
-    alertCount: '告警数量',
-    needAttention: '需要关注',
+    alertCount: '安全问题',
+    needAttention: '公网暴露等，见安全页',
     tagCoverage: '标签覆盖率',
     resourceTagCompleteness: '资源标签完整度',
     savingsPotential: '节省潜力',
-    monthlySavingsPotential: '月度节省潜力',
+    monthlySavingsPotential: '年化估算，类型间可能重叠',
+    halfWindowTrend: '近30日前半对比后半',
+    refundTotal: '区间退款',
+    spendTotal: '区间支出',
+    minDailySpend: '最低日支出',
     costTrendChart: '成本趋势',
     idleResourcesTable: '闲置资源',
     idleEmptyHint: '闲置检测依赖云监控（如 CPU/内存等）。若尚未扫描请点击上方「扫描」；已扫描则表示当前无闲置或利用率正常。',
@@ -2110,6 +2142,7 @@ const zh: Translations = {
     impact: '影响金额',
     shareOfChange: '占变化比例',
     products: '变化最大的产品',
+    status: '状态',
     highPriority: '高',
     mediumPriority: '中',
     lowPriority: '低',
@@ -2437,7 +2470,7 @@ const zh: Translations = {
     title: '虚拟标签管理',
     description: '通过规则引擎创建虚拟标签，用于成本分配和分组，无需修改云资源实际标签',
     noTags: '暂无虚拟标签',
-    noTagsDesc: '点击上方"新建标签"按钮创建第一个标签',
+    noTagsDesc: '虚拟标签用来给没有云上标签的资源分组。点击「新建标签」，写一条匹配规则即可开始。',
     noMatchTags: '未找到匹配的标签',
     tryOtherKeywords: '尝试其他搜索词',
     createTag: '新建标签',

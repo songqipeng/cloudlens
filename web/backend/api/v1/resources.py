@@ -20,176 +20,20 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api")
 
-def _get_provider_for_account(account: Optional[str] = None):
-    """Helper to get provider instance"""
-    cm = ConfigManager()
-    if not account:
-        ctx = ContextManager()
-        account = ctx.get_last_account()
-    if not account:
-        accounts = cm.list_accounts()
-        if accounts:
-            account = accounts[0].name
-        else:
-            raise HTTPException(status_code=404, detail="No accounts configured")
-    
-    account_config = cm.get_account(account)
-    if not account_config:
-        raise HTTPException(status_code=404, detail=f"Account '{account}' not found")
-    
-    from cloudlens.cli.utils import get_provider
-    return get_provider(account_config), account
+from web.backend.api.dependencies import get_provider_for_account as _get_provider_for_account
 
-def _get_billing_cycle_default() -> str:
-    return datetime.now().strftime("%Y-%m")
+from web.backend.services.resource_cost import (
+    _get_cost_map, _estimate_monthly_cost, _estimate_monthly_cost_from_spec, _get_cost_map_from_billing,
+)
 
-def _bss_query_instance_bill(account_config: CloudAccount, billing_cycle: str, product_code: str, subscription_type: Optional[str] = None) -> List[Dict[str, Any]]:
-    """调用阿里云 BSS OpenAPI QueryInstanceBill"""
-    try:
-        from aliyunsdkcore.client import AcsClient
-        from aliyunsdkcore.request import CommonRequest
-    except Exception as e:
-        raise RuntimeError(f"阿里云 SDK 不可用：{e}")
-
-    import json
-    client = AcsClient(account_config.access_key_id, account_config.access_key_secret, "cn-hangzhou")
-    items: List[Dict[str, Any]] = []
-    page_num = 1
-    page_size = 100
-
-    while True:
-        request = CommonRequest()
-        request.set_domain("business.aliyuncs.com")
-        request.set_version("2017-12-14")
-        request.set_action_name("QueryInstanceBill")
-        request.set_method("POST")
-        request.add_query_param("BillingCycle", billing_cycle)
-        request.add_query_param("ProductCode", product_code)
-        if subscription_type:
-            request.add_query_param("SubscriptionType", subscription_type)
-        request.add_query_param("PageNum", page_num)
-        request.add_query_param("PageSize", page_size)
-
-        resp = client.do_action_with_exception(request)
-        data = json.loads(resp)
-        data_node = data.get("Data") or {}
-        items_node = (data_node.get("Items") or {}).get("Item") or data_node.get("Item") or []
-        if not isinstance(items_node, list):
-            items_node = [items_node]
-
-        items.extend([i for i in items_node if isinstance(i, dict)])
-        total_count = int(data.get("TotalCount") or data_node.get("TotalCount") or 0)
-        if (total_count and len(items) >= total_count) or len(items_node) < page_size:
-            break
-        page_num += 1
-
-    return items
-
-def _get_cost_map_from_billing(resource_type: str, account_config: CloudAccount, billing_cycle: Optional[str] = None) -> Dict[str, float]:
-    if billing_cycle is None:
-        billing_cycle = _get_billing_cycle_default()
-
-    product_code_map = {
-        "ecs": "ecs", "rds": "rds", "redis": "kvstore", "slb": "slb",
-        "eip": "eip", "nat": "nat_gw", "nat_gw": "nat_gw",
-        "yundisk": "yundisk", "disk": "yundisk", "snapshot": "snapshot",
-        "oss": "oss", "nas": "nas",
-    }
-    product_code = product_code_map.get(resource_type)
-    if not product_code:
-        return {}
-
-    expected_prefix_map = {
-        "ecs": "i-", "rds": "rm-", "redis": "r-", "slb": "lb-",
-        "eip": "eip-", "nat": "ngw-", "nat_gw": "ngw-",
-        "yundisk": "d-", "disk": "d-", "snapshot": "s-",
-    }
-    expected_prefix = expected_prefix_map.get(resource_type)
-
-    cache_manager = CacheManager(ttl_seconds=86400)
-    cache_key = f"billing_cost_map_{resource_type}_{billing_cycle}"
-    cached = cache_manager.get(resource_type=cache_key, account_name=account_config.name)
-    if isinstance(cached, dict) and cached:
-        return cached
-
-    cost_map: Dict[str, float] = {}
-    try:
-        for sub_type in ("PayAsYouGo", "Subscription"):
-            rows = _bss_query_instance_bill(account_config, billing_cycle, product_code, subscription_type=sub_type)
-            for row in rows:
-                instance_id = row.get("InstanceID") or row.get("InstanceId") or row.get("instanceId") or row.get("instance_id")
-                if not instance_id or (expected_prefix and not str(instance_id).startswith(expected_prefix)):
-                    continue
-                pretax = row.get("PretaxAmount")
-                try:
-                    pretax_f = float(pretax) if pretax is not None else 0.0
-                except:
-                    pretax_f = 0.0
-                if pretax_f > 0:
-                    cost_map[instance_id] = float(cost_map.get(instance_id, 0.0) + pretax_f)
-        cache_manager.set(resource_type=cache_key, account_name=account_config.name, data=cost_map)
-        return cost_map
-    except:
-        return {}
-
-def _get_cost_map(resource_type: str, account_config: CloudAccount) -> Dict[str, float]:
-    cost_map = {}
-    try:
-        from cloudlens.resource_modules.cost_analyzer import CostAnalyzer
-        cost_analyzer = CostAnalyzer(account_config.name, account_config.access_key_id, account_config.access_key_secret)
-        billing_costs = _get_cost_map_from_billing(resource_type, account_config)
-        for rid, mc in (billing_costs or {}).items():
-            if rid and mc and mc > 0: cost_map[rid] = float(mc)
-        
-        costs = cost_analyzer.get_cost_from_discount_analyzer(resource_type)
-        for c in costs:
-            rid, mc = c.get("instance_id"), c.get("monthly_cost", 0)
-            if rid and mc > 0 and rid not in cost_map: cost_map[rid] = float(mc)
-            
-        db_costs = cost_analyzer.get_cost_from_database(resource_type)
-        for c in db_costs:
-            rid, mc = c.get("instance_id"), c.get("monthly_cost", 0)
-            if rid and mc > 0 and rid not in cost_map: cost_map[rid] = float(mc)
-    except: pass
-    return cost_map
-
-def _estimate_monthly_cost_from_spec(spec: str, resource_type: str = "ecs") -> float:
-    cost_map = {
-        "ecs.t5-lc1m1.small": 50, "ecs.t5-lc1m2.small": 80, "ecs.g6.large": 400,
-        "ecs.g6.xlarge": 800, "rds.mysql.s1.small": 200, "rds.mysql.s2.large": 500,
-        "redis.master.small.default": 150, "redis.master.mid.default": 300,
-    }
-    if spec in cost_map: return cost_map[spec]
-    if resource_type == "ecs" and isinstance(spec, str) and spec.startswith("ecs."):
-        parts = spec.split(".")
-        if len(parts) >= 3:
-            size = parts[-1].lower()
-            size_mul = 1.0
-            if size == "small": size_mul = 0.25
-            elif size == "medium": size_mul = 0.5
-            elif size == "large": size_mul = 1.0
-            elif size == "xlarge": size_mul = 2.0
-            else:
-                import re
-                m = re.match(r"^(\d+)xlarge$", size)
-                if m: size_mul = max(1.0, float(m.group(1)) * 2.0)
-            return round(320.0 * size_mul, 2)
-    return 300 if resource_type == "ecs" else (400 if resource_type == "rds" else 200)
-
-def _estimate_monthly_cost(resource) -> float:
-    spec = getattr(resource, "spec", None) or ""
-    resource_type = "ecs"
-    if hasattr(resource, "resource_type"):
-        rt = resource.resource_type.value if hasattr(resource.resource_type, 'value') else str(resource.resource_type)
-        if "rds" in rt.lower(): resource_type = "rds"
-        elif "redis" in rt.lower(): resource_type = "redis"
-    return _estimate_monthly_cost_from_spec(spec, resource_type)
 
 def _fetch_resources_for_region(account_config: CloudAccount, region: str, resource_type: str) -> List[Any]:
     """在新地区中获取特定类型的资源"""
-    from cloudlens.providers.aliyun.provider import AliyunProvider
+    from cloudlens.core.provider_factory import get_provider
     try:
-        region_provider = AliyunProvider(account_config.name, account_config.access_key_id, account_config.access_key_secret, region)
+        if account_config.provider != "aliyun" and resource_type not in ("ecs", "rds", "redis", "vpc"):
+            return []
+        region_provider = get_provider(account_config, region)
         
         if resource_type == "ecs":
             if region_provider.check_instances_count() > 0:
@@ -215,7 +59,7 @@ def _fetch_resources_for_region(account_config: CloudAccount, region: str, resou
                         name=vpc.get("name") or vid, 
                         resource_type=ResourceType.VPC, 
                         status=ResourceStatus.RUNNING, 
-                        provider="aliyun", 
+                        provider=account_config.provider,
                         region=vpc.get("region") or vpc.get("RegionId", region)
                     ))
             return unified_vpcs
@@ -309,7 +153,7 @@ def _fetch_resources_for_region(account_config: CloudAccount, region: str, resou
                                 name=cluster_name,
                                 resource_type=ResourceType.K8S,
                                 status=ResourceStatus.RUNNING if cluster_state.lower() == "running" else ResourceStatus.STOPPED,
-                                provider="aliyun",
+                                provider=account_config.provider,
                                 region=region,
                                 spec=cluster_type,
                                 raw_data=raw_data,  # 保存完整原始数据
@@ -326,6 +170,40 @@ def _fetch_resources_for_region(account_config: CloudAccount, region: str, resou
         logger.warning(f"Failed to fetch {resource_type} in region {region}: {e}")
     return []
 
+def _resource_facets(rows):
+    return {k: sorted({r[k] for r in rows if r.get(k)}) for k in ("status", "region")}
+
+
+def _matching_resources(rows, query, status=None, region=None, sort_by=None, order="asc"):
+    term = (query or "").strip().casefold()
+    matches = [
+        r for r in rows
+        if (not status or r.get("status") == status)
+        and (not region or r.get("region") == region)
+        and (not term or any(term in str(r.get(k) or "").casefold() for k in ("id", "name", "region")))
+    ]
+    if sort_by in ("name", "cost", "status", "region"):
+        matches.sort(key=lambda r: r.get(sort_by) or (0 if sort_by == "cost" else ""), reverse=order == "desc")
+    return matches
+
+
+@router.get("/resources/search/cached")
+def search_cached_resources(q: str = Query(min_length=2, max_length=120), account: Optional[str] = None):
+    """Search the authorized account's existing inventory without starting scans."""
+    _, account_name = _get_provider_for_account(account)
+    cache = CacheManager(ttl_seconds=86400)
+    matches = []
+    if len(q.strip()) >= 2:
+        for kind in "ecs rds redis slb nat eip oss disk snapshot vpc mongodb ack".split():
+            rows = cache.get(resource_type=kind, account_name=account_name) or []
+            for row in _matching_resources(rows, q):
+                if row.get("id"):
+                    matches.append({"id": row["id"], "name": row.get("name"), "type": kind})
+                if len(matches) >= 10:
+                    return {"data": matches}
+    return {"data": matches}
+
+
 @router.get("/resources")
 def list_resources(
     type: str = Query("ecs"),
@@ -335,6 +213,8 @@ def list_resources(
     sortBy: Optional[str] = None,
     sortOrder: Optional[str] = Query("asc", pattern="^(asc|desc)$"),
     filter: Optional[str] = None,
+    status: Optional[str] = None,
+    region: Optional[str] = None,
     force_refresh: bool = Query(False),
 ):
     provider, account_name = _get_provider_for_account(account)
@@ -343,6 +223,8 @@ def list_resources(
     if not force_refresh:
         cached = cache_manager.get(resource_type=type, account_name=account_name)
         if cached:
+            inventory = cached
+            cached = _matching_resources(inventory, filter, status, region, sortBy, sortOrder)
             total_count = len(cached)
             total_pages = (total_count + pageSize - 1) // pageSize
             return {
@@ -354,6 +236,7 @@ def list_resources(
                     "pageSize": pageSize,
                     "totalPages": total_pages
                 },
+                "facets": _resource_facets(inventory),
                 "cached": True
             }
     
@@ -362,7 +245,7 @@ def list_resources(
     
     # 获取所有区域
     from cloudlens.core.services.analysis_service import AnalysisService
-    all_regions = AnalysisService._get_all_regions(account_config.access_key_id, account_config.access_key_secret)
+    all_regions = AnalysisService.regions_for(account_config)
     
     all_resources = []
     
@@ -421,12 +304,10 @@ def list_resources(
                 "vpc_id": r.vpc_id if hasattr(r, "vpc_id") else None
             })
 
-    if sortBy:
-        reverse = sortOrder == "desc"
-        result.sort(key=lambda x: x.get(sortBy, ""), reverse=reverse)
-    
     cache_manager.set(resource_type=type, account_name=account_name, data=result)
     
+    facets = _resource_facets(result)
+    result = _matching_resources(result, filter, status, region, sortBy, sortOrder)
     start = (page - 1) * pageSize
     end = start + pageSize
     total_count = len(result)
@@ -435,6 +316,7 @@ def list_resources(
     return {
         "success": True,
         "data": result[start:end],
+        "facets": facets,
         "pagination": {
             "total": total_count,
             "page": page,
@@ -442,6 +324,74 @@ def list_resources(
             "totalPages": total_pages
         }
     }
+
+@router.get("/resources/export")
+def export_resources(
+    type: str = Query("ecs"),
+    format: str = Query("csv", pattern="^(csv|excel)$"),
+    account: Optional[str] = None,
+    filter: Optional[str] = None,
+    status: Optional[str] = None,
+    region: Optional[str] = None,
+):
+    """导出资源列表"""
+    try:
+        # Apply the same filters and cost basis as the list, before pagination.
+        result = list_resources(type=type, page=1, pageSize=2**31-1, account=account,
+                                sortBy=None, sortOrder="asc", filter=filter,
+                                status=status, region=region, force_refresh=False)
+
+        def cell(value):
+            if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")):
+                return "'" + value
+            return value
+
+        fields = {"ID": "id", "名称": "name", "类型": "type", "状态": "status", "区域": "region",
+                  "规格": "spec", "月成本(¥)": "cost", "创建时间": "created_time"}
+        export_data = [{label: cell(r.get(k)) for label, k in fields.items()} for r in result["data"]]
+        # 生成导出文件
+        if format == "csv":
+            import csv
+            import io
+            from fastapi.responses import StreamingResponse
+
+            output = io.StringIO()
+            writer = csv.DictWriter(output, fieldnames=fields.keys())
+            writer.writeheader()
+            writer.writerows(export_data)
+
+            return StreamingResponse(
+                iter([output.getvalue()]),
+                media_type="text/csv",
+                headers={"Content-Disposition": f"attachment; filename=resources_{type}_{datetime.now().strftime('%Y%m%d')}.csv"}
+            )
+        elif format == "excel":
+            try:
+                import pandas as pd
+                import io
+                from fastapi.responses import StreamingResponse
+
+                df = pd.DataFrame(export_data, columns=list(fields))
+                output = io.BytesIO()
+                with pd.ExcelWriter(output, engine='openpyxl') as writer:
+                    df.to_excel(writer, index=False, sheet_name='资源列表')
+
+                output.seek(0)
+                return StreamingResponse(
+                    iter([output.read()]),
+                    media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f"attachment; filename=resources_{type}_{datetime.now().strftime('%Y%m%d')}.xlsx"}
+                )
+            except ImportError:
+                logger.error("pandas 或 openpyxl 未安装，无法导出 Excel")
+                raise HTTPException(status_code=500, detail="Excel 导出功能需要安装 pandas 和 openpyxl")
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"导出资源列表失败: {e}")
+        raise HTTPException(status_code=500, detail=f"导出失败: {str(e)}")
+
 
 @router.get("/resources/{resource_id}")
 def get_resource_detail(
@@ -463,10 +413,7 @@ def get_resource_detail(
         # 如果提供了 resource_type，直接查询该类型
         if final_type:
             from cloudlens.core.services.analysis_service import AnalysisService
-            all_regions = AnalysisService._get_all_regions(
-                account_config.access_key_id,
-                account_config.access_key_secret
-            )
+            all_regions = AnalysisService.regions_for(account_config)
             
             # 在所有区域中查找资源
             resource = None
@@ -603,10 +550,7 @@ def get_resource_detail(
         for rt in resource_types:
             try:
                 from cloudlens.core.services.analysis_service import AnalysisService
-                all_regions = AnalysisService._get_all_regions(
-                    account_config.access_key_id,
-                    account_config.access_key_secret
-                )
+                all_regions = AnalysisService.regions_for(account_config)
                 for region in all_regions:
                     resources = _fetch_resources_for_region(account_config, region, rt)
                     resource = next((r for r in resources if (r.id if hasattr(r, 'id') else r.get('id', '')) == resource_id), None)
@@ -680,139 +624,25 @@ def get_resource_detail(
 def get_resource_metrics(
     resource_id: str,
     resource_type: str = Query("ecs"),
-    days: int = Query(7, ge=1, le=30),
-    account: Optional[str] = None
+    days: int = Query(7, ge=1, le=90),
+    account: Optional[str] = None,
+    region: str = ""
 ):
     """获取资源的监控指标"""
+    from cloudlens.core.monitor import CloudMonitor, UnsupportedProduct
+
     try:
         provider, account_name = _get_provider_for_account(account)
         cm = ConfigManager()
         account_config = cm.get_account(account_name)
         
-        from cloudlens.core.monitor import CloudMonitor
-        monitor = CloudMonitor(account_config)
-        
-        if resource_type == "ecs":
-            metrics = monitor.get_ecs_metrics(resource_id, days)
-        elif resource_type == "rds":
-            metrics = monitor.get_rds_metrics(resource_id, days)
-        elif resource_type == "slb":
-            metrics = monitor.get_slb_metrics(resource_id, days)
-        else:
-            return {"success": False, "error": f"不支持的资源类型: {resource_type}"}
-        
+        if not account_config or account_config.provider != "aliyun":
+            return {"success": False, "status": "unsupported", "error": "当前监控接口仅支持阿里云账号"}
+        monitor = CloudMonitor(account_config, history=CacheManager(ttl_seconds=100 * 86400), region=region)
+        metrics = monitor.resource_metrics(resource_type, resource_id, days)
         return {"success": True, "data": metrics}
+    except UnsupportedProduct as exc:
+        return {"success": False, "status": "unsupported", "error": str(exc)}
     except Exception as e:
         logger.error(f"获取资源 {resource_id} 的监控指标失败: {e}")
-        return {"success": False, "error": str(e)}
-
-@router.get("/resources/export")
-def export_resources(
-    type: str = Query("ecs"),
-    format: str = Query("csv", pattern="^(csv|excel)$"),
-    account: Optional[str] = None,
-    filter: Optional[str] = None,
-):
-    """导出资源列表"""
-    try:
-        provider, account_name = _get_provider_for_account(account)
-        cm = ConfigManager()
-        account_config = cm.get_account(account_name)
-        
-        # 获取所有资源（不分页）
-        from cloudlens.core.services.analysis_service import AnalysisService
-        all_regions = AnalysisService._get_all_regions(account_config.access_key_id, account_config.access_key_secret)
-        
-        all_resources = []
-        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as executor:
-            futures = {executor.submit(_fetch_resources_for_region, account_config, region, type): region for region in all_regions}
-            for future in concurrent.futures.as_completed(futures):
-                all_resources.extend(future.result())
-        
-        # 应用筛选
-        if filter:
-            # 简单的筛选逻辑，可以根据需要扩展
-            filtered = []
-            for r in all_resources:
-                if isinstance(r, dict):
-                    if filter.lower() in str(r.get("name", "")).lower() or filter.lower() in str(r.get("id", "")).lower():
-                        filtered.append(r)
-                else:
-                    if filter.lower() in str(r.name or "").lower() or filter.lower() in str(r.id or "").lower():
-                        filtered.append(r)
-            all_resources = filtered
-        
-        # 转换为导出格式
-        cost_map = _get_cost_map(type, account_config) if type != "vpc" else {}
-        export_data = []
-        
-        for r in all_resources:
-            if isinstance(r, dict):
-                rid = r.get("id") or r.get("ResourceId") or r.get("name")
-                if not rid:
-                    continue
-                cost = cost_map.get(rid, 0.0)
-                export_data.append({
-                    "ID": rid,
-                    "名称": r.get("name") or rid,
-                    "类型": type.upper(),
-                    "状态": str(r.get("status") or "Running"),
-                    "区域": str(r.get("region") or r.get("RegionId") or ""),
-                    "规格": str(r.get("spec") or "-"),
-                    "月成本(¥)": float(cost),
-                    "创建时间": r.get("created_time") or "-",
-                })
-            else:
-                cost = cost_map.get(r.id) or _estimate_monthly_cost(r)
-                export_data.append({
-                    "ID": r.id,
-                    "名称": r.name or r.id,
-                    "类型": type.upper(),
-                    "状态": r.status.value if hasattr(r.status, "value") else str(r.status),
-                    "区域": r.region,
-                    "规格": r.spec or "-",
-                    "月成本(¥)": float(cost),
-                    "创建时间": r.created_time.isoformat() if hasattr(r, "created_time") and r.created_time else "-",
-                })
-        
-        # 生成导出文件
-        if format == "csv":
-            import csv
-            import io
-            from fastapi.responses import StreamingResponse
-            
-            output = io.StringIO()
-            if export_data:
-                writer = csv.DictWriter(output, fieldnames=export_data[0].keys())
-                writer.writeheader()
-                writer.writerows(export_data)
-            
-            return StreamingResponse(
-                iter([output.getvalue()]),
-                media_type="text/csv",
-                headers={"Content-Disposition": f"attachment; filename=resources_{type}_{datetime.now().strftime('%Y%m%d')}.csv"}
-            )
-        elif format == "excel":
-            try:
-                import pandas as pd
-                import io
-                from fastapi.responses import StreamingResponse
-                
-                df = pd.DataFrame(export_data)
-                output = io.BytesIO()
-                with pd.ExcelWriter(output, engine='openpyxl') as writer:
-                    df.to_excel(writer, index=False, sheet_name='资源列表')
-                
-                output.seek(0)
-                return StreamingResponse(
-                    iter([output.read()]),
-                    media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    headers={"Content-Disposition": f"attachment; filename=resources_{type}_{datetime.now().strftime('%Y%m%d')}.xlsx"}
-                )
-            except ImportError:
-                logger.error("pandas 或 openpyxl 未安装，无法导出 Excel")
-                raise HTTPException(status_code=500, detail="Excel 导出功能需要安装 pandas 和 openpyxl")
-        
-    except Exception as e:
-        logger.error(f"导出资源列表失败: {e}")
-        raise HTTPException(status_code=500, detail=f"导出失败: {str(e)}")
+        return {"success": False, "error": "监控查询失败"}

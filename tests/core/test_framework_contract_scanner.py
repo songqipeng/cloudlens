@@ -102,3 +102,33 @@ def test_looks_like_gpu():
     # a100 含 a10 子串，词边界后不应误判
     assert not SavingsOpportunityScanner._looks_like_gpu({"ecs.r8i"}, {"accel a100 board"})
     assert SavingsOpportunityScanner._looks_like_gpu(set(), {"nvidia t4"})
+
+
+def test_idle_requires_metrics_and_prefers_bills():
+    scanner = SavingsOpportunityScanner.__new__(SavingsOpportunityScanner)
+    item = dict(instance_id="i", spec="ecs.g7.large", priority="P1")
+    for cpu, memory in [(None, 1), ("nan", 1), (12, 1), (2, 80)]:
+        assert not scanner._scan_idle([dict(item, avg_cpu=cpu, avg_memory=memory)])
+    item.update(avg_cpu="2", avg_memory=12)
+    assert not scanner._scan_idle([item], {"i": 0})
+    ops = scanner._scan_idle([item, item], {"i": 100})
+    assert len(ops) == 1
+    assert ops[0]["annual_savings"] == 360
+    assert ops[0]["evidence"]["verified_30d"] == 100
+
+
+def test_unrestricted_ecs_keeps_rds_duration_checks():
+    class Bills:
+        def query(self, sql, args):
+            assert args == ("cf", "2026-10-12", "2027-05-17")
+            return [
+                dict(instance_id=name,product_name=name,subscription_type="Subscription",
+                     service_period=1, service_period_unit="月",instance_config="实例规格族:ecs.r7", pretax=1000)
+                for name in ["ECS", "RDS"]
+            ]
+    scanner=SavingsOpportunityScanner.__new__(SavingsOpportunityScanner)
+    scanner.db=Bills()
+    products=[dict(product_keys=["ECS"],unrestricted_families=["ecs.r7"]),dict(product_keys=["RDS"])]
+    contract=dict(effective_from="2026-05-18",effective_to="2027-05-17",rules=dict(pricing_from="2026-10-12"))
+    results=scanner._scan_wrong_purchase("cf",products,0.5,contract)
+    assert [r["evidence"]["instance_id"] for r in results]==["RDS"]

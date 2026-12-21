@@ -7,7 +7,6 @@
 
 import os
 import time
-from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from cloudlens.core.database import DatabaseFactory
@@ -25,15 +24,10 @@ class DatabaseManager:
             db_dir: 数据库目录
             db_type: 数据库类型（'sqlite' 或 'mysql'），None则从环境变量读取
         """
-        self.db_type = db_type or os.getenv("DB_TYPE", "sqlite").lower()
-        self.db_path = Path(db_dir) / db_name if self.db_type == "sqlite" else None
-        
-        if self.db_type == "sqlite":
-            self.db_path.parent.mkdir(parents=True, exist_ok=True)
-            self.db = DatabaseFactory.create_adapter("sqlite", db_path=str(self.db_path))
-        else:
-            self.db = DatabaseFactory.create_adapter("mysql")
-        
+        self.db_type = (db_type or os.getenv("DB_TYPE", "mysql")).lower()
+        self.db_path = None
+        self.db = DatabaseFactory.create_adapter(self.db_type)
+
         self._init_database()
 
     def _get_placeholder(self):
@@ -46,23 +40,9 @@ class DatabaseManager:
 
     def execute(self, sql: str, params: tuple = None):
         """执行SQL"""
-        # 转换占位符
-        if self.db_type == "mysql" and "?" in sql:
-            sql = sql.replace("?", "%s")
-        elif self.db_type == "sqlite" and "%s" in sql:
-            sql = sql.replace("%s", "?")
-        
         return self.db.execute(sql, params)
 
     def query(self, sql: str, params: tuple = None) -> List[Dict]:
-        """查询并返回字典列表"""
-        # 转换占位符
-        if self.db_type == "mysql" and "?" in sql:
-            sql = sql.replace("?", "%s")
-        elif self.db_type == "sqlite" and "%s" in sql:
-            sql = sql.replace("%s", "?")
-        
-        # 直接使用数据库适配器的query方法，它已经返回字典列表
         return self.db.query(sql, params)
 
     def query_one(self, sql: str, params: tuple = None) -> Optional[Dict]:

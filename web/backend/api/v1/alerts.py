@@ -2,6 +2,7 @@
 告警系统API端点
 """
 
+from functools import lru_cache
 from fastapi import APIRouter, HTTPException, Query
 from typing import Optional, Dict, Any, List
 from pydantic import BaseModel
@@ -18,9 +19,21 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/alerts", tags=["alerts"])
 
 # 初始化存储和服务
-_alert_storage = AlertStorage()
-_bill_storage = BillStorageManager()
-_alert_engine = AlertEngine(_alert_storage, _bill_storage)
+
+@lru_cache(maxsize=1)
+def _get_alert_storage():
+    return AlertStorage()
+
+
+@lru_cache(maxsize=1)
+def _get_bill_storage():
+    return BillStorageManager()
+
+
+@lru_cache(maxsize=1)
+def _get_alert_engine():
+    return AlertEngine(_get_alert_storage(), _get_bill_storage())
+
 
 # 从配置文件加载通知配置
 def _load_notification_config():
@@ -113,7 +126,7 @@ def list_alert_rules(
             if account_config:
                 account_id = f"{account_config.access_key_id[:10]}-{account}"
         
-        rules = _alert_storage.list_rules(account_id=account_id, enabled_only=enabled_only)
+        rules = _get_alert_storage().list_rules(account_id=account_id, enabled_only=enabled_only)
         
         return {
             "success": True,
@@ -144,7 +157,7 @@ def list_alert_rules(
 def get_alert_rule(rule_id: str) -> Dict[str, Any]:
     """获取告警规则详情"""
     try:
-        rule = _alert_storage.get_rule(rule_id)
+        rule = _get_alert_storage().get_rule(rule_id)
         if not rule:
             raise HTTPException(status_code=404, detail=f"告警规则 {rule_id} 不存在")
         
@@ -219,7 +232,7 @@ def create_alert_rule(req: AlertRuleRequest, account: Optional[str] = None) -> D
             cooldown_period=req.cooldown_period
         )
         
-        rule_id = _alert_storage.create_rule(rule)
+        rule_id = _get_alert_storage().create_rule(rule)
         rule.id = rule_id
         
         return {
@@ -241,7 +254,7 @@ def create_alert_rule(req: AlertRuleRequest, account: Optional[str] = None) -> D
 def update_alert_rule(rule_id: str, req: AlertRuleRequest) -> Dict[str, Any]:
     """更新告警规则"""
     try:
-        existing_rule = _alert_storage.get_rule(rule_id)
+        existing_rule = _get_alert_storage().get_rule(rule_id)
         if not existing_rule:
             raise HTTPException(status_code=404, detail=f"告警规则 {rule_id} 不存在")
         
@@ -274,7 +287,7 @@ def update_alert_rule(rule_id: str, req: AlertRuleRequest) -> Dict[str, Any]:
             created_at=existing_rule.created_at
         )
         
-        success = _alert_storage.update_rule(rule)
+        success = _get_alert_storage().update_rule(rule)
         if not success:
             raise HTTPException(status_code=500, detail="更新告警规则失败")
         
@@ -296,7 +309,7 @@ def update_alert_rule(rule_id: str, req: AlertRuleRequest) -> Dict[str, Any]:
 def delete_alert_rule(rule_id: str) -> Dict[str, Any]:
     """删除告警规则"""
     try:
-        success = _alert_storage.delete_rule(rule_id)
+        success = _get_alert_storage().delete_rule(rule_id)
         if not success:
             raise HTTPException(status_code=404, detail=f"告警规则 {rule_id} 不存在")
         
@@ -329,7 +342,7 @@ def list_alerts(
             if account_config:
                 account_id = f"{account_config.access_key_id[:10]}-{account}"
         
-        alerts = _alert_storage.list_alerts(
+        alerts = _get_alert_storage().list_alerts(
             account_id=account_id,
             rule_id=rule_id,
             status=status,
@@ -373,11 +386,11 @@ def check_alert_rule(rule_id: str, account: Optional[str] = None) -> Dict[str, A
             if account_config:
                 account_id = f"{account_config.access_key_id[:10]}-{account}"
         
-        alert = _alert_engine.check_rule(rule_id, account_id)
+        alert = _get_alert_engine().check_rule(rule_id, account_id)
         
         if alert:
             # 发送通知
-            rule = _alert_storage.get_rule(rule_id)
+            rule = _get_alert_storage().get_rule(rule_id)
             if rule:
                 notification_service = _get_notification_service()
                 notification_service.send_alert_notification(alert, rule)
@@ -414,12 +427,12 @@ def check_all_rules(account: Optional[str] = None) -> Dict[str, Any]:
             if account_config:
                 account_id = f"{account_config.access_key_id[:10]}-{account}"
         
-        triggered_alerts = _alert_engine.check_all_rules(account_id)
+        triggered_alerts = _get_alert_engine().check_all_rules(account_id)
         
         # 发送通知
         notification_service = _get_notification_service()
         for alert in triggered_alerts:
-            rule = _alert_storage.get_rule(alert.rule_id)
+            rule = _get_alert_storage().get_rule(alert.rule_id)
             if rule:
                 notification_service.send_alert_notification(alert, rule)
         
@@ -450,7 +463,7 @@ def update_alert_status(
 ) -> Dict[str, Any]:
     """更新告警状态"""
     try:
-        success = _alert_storage.update_alert_status(alert_id, status, performed_by, notes)
+        success = _get_alert_storage().update_alert_status(alert_id, status, performed_by, notes)
         if not success:
             raise HTTPException(status_code=404, detail=f"告警 {alert_id} 不存在")
         

@@ -27,7 +27,7 @@ def remediate():
 def remediate_tags(account, env, owner, confirm):
     """为无标签资源自动打标签"""
     from cloudlens.core.remediation_engine import RemediationEngine
-    from cloudlens.providers.aliyun.provider import AliyunProvider
+    from cloudlens.core.provider_factory import get_provider
 
     dry_run = not confirm
     mode_text = "[yellow]干运行模式[/yellow]" if dry_run else "[red]实际执行[/red]"
@@ -45,12 +45,7 @@ def remediate_tags(account, env, owner, confirm):
         return
 
     # 创建Provider
-    provider = AliyunProvider(
-        account_name=account_config.name,
-        access_key=account_config.access_key_id,
-        secret_key=account_config.access_key_secret,
-        region=account_config.region,
-    )
+    provider = get_provider(account_config, account_config.region)
 
     # 获取资源
     with Progress() as progress:

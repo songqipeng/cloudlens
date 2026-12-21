@@ -2,9 +2,11 @@
 
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { ArrowUpRight, ArrowDownRight, Activity, DollarSign, CloudOff, Server, AlertTriangle, Tag, TrendingDown } from 'lucide-react'
+import Link from "next/link"
 import { useLocale } from "@/contexts/locale-context"
 
 interface SummaryProps {
+    hideCost?: boolean
     totalCost?: number | null
     idleCount?: number | null
     trend?: string
@@ -18,6 +20,8 @@ interface SummaryProps {
     alertCount?: number | null
     tagCoverage?: number | null
     savingsPotential?: number | null
+    securityHref?: string
+    comparedDays?: number | null
 }
 
 // 数字格式化（支持动画）- 成本不保留小数
@@ -41,7 +45,7 @@ function AnimatedNumber({ value, decimals = 0, useWan = false }: { value: number
 }
 
 export function SummaryCards({ 
-    totalCost, 
+    hideCost, totalCost,
     idleCount, 
     trend, 
     trendPct,
@@ -50,6 +54,8 @@ export function SummaryCards({
     alertCount = 0,
     tagCoverage = 0,
     savingsPotential = 0,
+    securityHref,
+    comparedDays,
 }: SummaryProps) {
     // 确保所有数值都有安全的默认值
     const safeTotalCost = totalCost ?? 0
@@ -60,7 +66,7 @@ export function SummaryCards({
     const safeTagCoverage = tagCoverage ?? 0
     const safeSavingsPotential = savingsPotential ?? 0
     const safeTrend = trend ?? "N/A"
-    const { t } = useLocale()
+    const { t, locale } = useLocale()
     
     // 转换趋势文本
     const getTrendText = (trend: string | undefined) => {
@@ -73,7 +79,8 @@ export function SummaryCards({
     }
     
     return (
-        <div className="grid gap-3 sm:gap-4 grid-cols-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-7 min-w-0">
+        <div className={`grid gap-3 sm:gap-4 grid-cols-2 md:grid-cols-3 lg:grid-cols-4 min-w-0 ${hideCost?"xl:grid-cols-5":"xl:grid-cols-7"}`}>
+            {!hideCost && <>
             <Card className="group hover:shadow-xl hover:shadow-primary/20 transition-all duration-300 hover:-translate-y-1 min-w-0 overflow-hidden">
                 <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-1 sm:pb-2 p-3 sm:p-4">
                     <CardTitle className="text-xs sm:text-sm font-medium text-muted-foreground truncate min-w-0">{t.dashboard.totalCost}</CardTitle>
@@ -112,11 +119,16 @@ export function SummaryCards({
                         ) : (
                             <span className="text-muted-foreground">—</span>
                         )}
-                        <span className="hidden sm:inline">{t.dashboard.comparedToLastMonth}</span>
+                        <span className="hidden sm:inline">
+                            {comparedDays
+                                ? `${t.dashboard.comparedToSamePeriod} · ${comparedDays}${locale === "zh" ? "天" : "d"}`
+                                : t.dashboard.comparedToLastMonth}
+                        </span>
                     </p>
                 </CardContent>
             </Card>
 
+            </>}
             <Card className="group hover:shadow-xl hover:shadow-orange-500/20 transition-all duration-300 hover:-translate-y-1 min-w-0 overflow-hidden">
                 <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-1 sm:pb-2 p-3 sm:p-4">
                     <CardTitle className="text-xs sm:text-sm font-medium text-muted-foreground truncate min-w-0">{t.dashboard.idleResources}</CardTitle>
@@ -157,9 +169,15 @@ export function SummaryCards({
                 </CardHeader>
                 <CardContent className="p-3 pt-0 sm:p-4 sm:pt-0 min-w-0">
                     <div className="text-xl sm:text-2xl lg:text-3xl font-bold tracking-tight text-[#ef4444] mb-1 font-mono tabular-nums leading-tight animate-count-up">{safeAlertCount}</div>
-                    <p className="text-[10px] sm:text-xs text-muted-foreground truncate">
-                        {t.dashboard.needAttention}
-                    </p>
+                    {securityHref ? (
+                        <Link href={securityHref} className="text-[10px] sm:text-xs text-red-500 truncate inline-block hover:underline">
+                            {t.dashboard.needAttention}
+                        </Link>
+                    ) : (
+                        <p className="text-[10px] sm:text-xs text-muted-foreground truncate">
+                            {t.dashboard.needAttention}
+                        </p>
+                    )}
                 </CardContent>
             </Card>
 

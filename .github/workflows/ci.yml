@@ -24,15 +24,32 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install ruff pytest
+          pip install ruff pytest pytest-cov pytest-asyncio pytest-mock httpx python-multipart
           if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
 
       - name: Lint with Ruff
         run: |
-          ruff check . || echo "Ruff check completed with warnings"
-        continue-on-error: true
+          ruff check --select E9,F63,F7,F82 cloudlens/core cloudlens/cli cloudlens/providers cloudlens/runtime_config.py tests/core tests/providers web/backend
+          ruff check cloudlens/core/billing/overview.py tests/core/billing/test_overview.py tests/core/test_report_generator.py tests/core/test_cost_allocation_storage.py
 
       - name: Run tests
-        run: |
-          pytest || echo "No tests found or tests completed with warnings"
-        continue-on-error: true
+        run: python -m pytest -o addopts='' tests/core tests/providers -q --cov=cloudlens.core.billing --cov-report=term --cov-fail-under=60
+
+      - name: Operations and organization boundaries
+        if: matrix.python-version == '3.11'
+        run: python -m pytest -o addopts='' -q tests/web/test_operations.py tests/web/test_enterprise.py
+
+  frontend-api:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web/frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - run: npm run build -- --webpack
+      - run: npx playwright test tests/api-wrapper.spec.ts --project=chromium --reporter=list

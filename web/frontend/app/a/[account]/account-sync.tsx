@@ -7,7 +7,7 @@ export function AccountSync({ account }: { account: string }) {
   const { setCurrentAccount } = useAccount()
 
   useEffect(() => {
-    setCurrentAccount(decodeURIComponent(account))
+    setCurrentAccount(account)
   }, [account, setCurrentAccount])
 
   return null

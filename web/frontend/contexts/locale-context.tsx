@@ -22,6 +22,8 @@ export function LocaleProvider({ children }: { children: ReactNode }) {
     }
   }, [])
 
+  useEffect(() => { document.documentElement.lang = locale === "zh" ? "zh-CN" : "en" }, [locale])
+
   // 保存语言设置到localStorage
   const setLocale = (newLocale: Locale) => {
     setLocaleState(newLocale)

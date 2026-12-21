@@ -5,6 +5,7 @@ import Link from "next/link"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { CostChart } from "@/components/cost-chart"
 import { PieChart, Pie, Cell, ResponsiveContainer, Legend, Tooltip } from "recharts"
+import { CostLinks } from "@/components/savings/follow-up"
 import { DashboardLayout } from "@/components/layout/dashboard-layout"
 import { useAccount } from "@/contexts/account-context"
 import { useLocale } from "@/contexts/locale-context"
@@ -31,11 +32,17 @@ export default function CostPage() {
       setBreakdown(null)
       return
     }
-    fetchData()
+    let active = true
+    setLoading(true)
+    setOverview(null)
+    setTrend(null)
+    setBreakdown(null)
+    void fetchData(() => active)
+    return () => { active = false }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentAccount, accountLoading])
 
-  const fetchData = async () => {
+  const fetchData = async (isActive: () => boolean) => {
     if (!currentAccount) return
 
     try {
@@ -59,7 +66,8 @@ export default function CostPage() {
         }),
       ])
 
-      if (overviewData?.data) {
+      if (!isActive()) return
+      if (overviewData?.data && overviewData.success!==false) {
         setOverview(overviewData.data)
         // 如果上月成本为0，记录警告
         if (overviewData.data.last_month === 0 && overviewData.data.last_cycle) {
@@ -92,7 +100,7 @@ export default function CostPage() {
     } catch (e) {
       console.error("Failed to fetch cost data:", e)
     } finally {
-      setLoading(false)
+      if (isActive()) setLoading(false)
     }
   }
 
@@ -160,11 +168,12 @@ export default function CostPage() {
 
   return (
     <DashboardLayout>
+
       <div className="p-6 md:p-8 max-w-[1600px] mx-auto space-y-6">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap gap-3 items-center justify-between">
           <div>
             <h2 className="text-3xl font-bold tracking-tight">{t.costAnalysis.title}</h2>
-            <p className="text-muted-foreground mt-1">{t.costAnalysis.description}</p>
+            <p className="text-muted-foreground mt-1">{locale==="zh"?"按入账日期分析，续订会影响当期账单。按服务期查看请进入成本透视。":"Billed by posting date, including renewals. Explore for accruals."}</p>
           </div>
           <div className="flex flex-wrap gap-2">
             <Link
@@ -182,28 +191,33 @@ export default function CostPage() {
           </div>
         </div>
 
+        <CostLinks showAlerts />
         {loading || accountLoading ? (
           <div className="flex items-center justify-center h-64">
             <RabbitLoading delay={3000} />
           </div>
         ) : (
           <>
+            {overview?.source==="verified" && <Link className="block text-sm text-primary" href={`/a/${encodeURIComponent(currentAccount||"")}/cost/explorer`}>
+              {locale==="zh"?"已核对人民币税前账单 · 截至":"Verified CNY pretax · through"} {overview.through} · {locale==="zh"?"查看摊销与数据质量":"Accrual & quality"} →
+            </Link>}
+            {!overview && <p role="alert">{locale==="zh"?"费用概览暂不可用":"Cost overview unavailable"}</p>}
             <div className="grid gap-4 md:grid-cols-4">
               <Card className="glass border border-border/50 hover:shadow-xl transition-all">
                 <CardHeader>
-                  <CardTitle className="text-sm text-muted-foreground">{t.costAnalysis.currentMonthCost}</CardTitle>
+                  <CardTitle className="text-sm text-muted-foreground">{overview?.source==="verified"?(locale==="zh"?"本月账单净额":"Billed MTD"):t.costAnalysis.currentMonthCost}</CardTitle>
                 </CardHeader>
                 <CardContent>
-                  <div className="text-3xl font-bold">¥{Math.round(overview?.current_month || 0).toLocaleString('zh-CN', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}</div>
+                  <div className="text-3xl font-bold">{overview?.current_month==null?"—":"¥"+Number(overview.current_month).toLocaleString("zh-CN",{minimumFractionDigits:2,maximumFractionDigits:2})}</div>
                 </CardContent>
               </Card>
 
               <Card className="glass border border-border/50 hover:shadow-xl transition-all">
                 <CardHeader>
-                  <CardTitle className="text-sm text-muted-foreground">{t.costAnalysis.lastMonthCost}</CardTitle>
+                  <CardTitle className="text-sm text-muted-foreground">{overview?.source==="verified"?(locale==="zh"?"上月同期":"Prior month to date"):t.costAnalysis.lastMonthCost}</CardTitle>
                 </CardHeader>
                 <CardContent>
-                  <div className="text-3xl font-bold">¥{Math.round(overview?.last_month || 0).toLocaleString('zh-CN', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}</div>
+                  <div className="text-3xl font-bold">{overview?.last_month==null?"—":"¥"+Number(overview.last_month).toLocaleString("zh-CN",{minimumFractionDigits:2,maximumFractionDigits:2})}</div>
                 </CardContent>
               </Card>
 
@@ -212,8 +226,8 @@ export default function CostPage() {
                   <CardTitle className="text-sm text-muted-foreground">{t.costAnalysis.momGrowth}</CardTitle>
                 </CardHeader>
                 <CardContent>
-                  <div className={`text-3xl font-bold ${(overview?.mom || 0) > 0 ? "text-red-500" : "text-green-500"}`}>
-                    {(overview?.mom || 0) > 0 ? "+" : ""}{overview?.mom?.toFixed(1) || 0}%
+                  <div className={`text-3xl font-bold ${(overview?.mom || 0) > 0 ? "text-[var(--warning)]" : "text-[var(--success)]"}`}>
+                    {overview?.mom==null?"—":(overview.mom>0?"+":"")+overview.mom.toFixed(1)+"%"}
                   </div>
                 </CardContent>
               </Card>
@@ -223,14 +237,14 @@ export default function CostPage() {
                   <CardTitle className="text-sm text-muted-foreground">{t.costAnalysis.yoyGrowth}</CardTitle>
                 </CardHeader>
                 <CardContent>
-                  <div className={`text-3xl font-bold ${(overview?.yoy || 0) > 0 ? "text-red-500" : "text-green-500"}`}>
-                    {(overview?.yoy || 0) > 0 ? "+" : ""}{overview?.yoy?.toFixed(1) || 0}%
+                  <div className={`text-3xl font-bold ${(overview?.yoy || 0) > 0 ? "text-[var(--warning)]" : "text-[var(--success)]"}`}>
+                    {overview?.yoy==null?"—":(overview.yoy>0?"+":"")+overview.yoy.toFixed(1)+"%"}
                   </div>
                 </CardContent>
               </Card>
             </div>
 
-            <div className="grid gap-6 md:grid-cols-2">
+            <div className="grid gap-4 grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
               {trend && <CostChart data={trend} account={currentAccount || undefined} granularity="monthly" />}
 
               <Card className="glass border border-border/50 shadow-xl">
@@ -238,16 +252,17 @@ export default function CostPage() {
                   <CardTitle>{t.costAnalysis.costBreakdown}</CardTitle>
                 </CardHeader>
                 <CardContent>
-                  <div className="h-[450px]">
+                  <div className="h-[390px]">
                     <ResponsiveContainer width="100%" height="100%">
                       <PieChart>
                         <Pie
+                          isAnimationActive={false}
                           data={breakdownData}
                           cx="50%"
                           cy="50%"
                           labelLine={false}
-                          label={(props: any) => `${props.name || ""} ${((props.percent || 0) * 100).toFixed(0)}%`}
-                          outerRadius={120}
+                          label={false}
+                          innerRadius="49%" outerRadius="73%"
                           fill="#8884d8"
                           dataKey="value"
                         >
@@ -280,7 +295,7 @@ export default function CostPage() {
                           }}
                           cursor={{ fill: "rgba(255, 255, 255, 0.1)" }}
                         />
-                        <Legend />
+                        <Legend iconType="circle" iconSize={8} wrapperStyle={{fontSize:12}} formatter={(name,entry:any)=>name+" "+currency(entry.payload?.value)}/>
                       </PieChart>
                     </ResponsiveContainer>
                   </div>

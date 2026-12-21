@@ -5,9 +5,8 @@ Generates HTML and PDF reports from resource data
 
 import logging
 from datetime import datetime
-from typing import Dict, List
-
-from cloudlens.models.resource import UnifiedResource
+from html import escape
+from typing import Dict
 
 logger = logging.getLogger("ReportGenerator")
 
@@ -26,6 +25,7 @@ class ReportGenerator:
         Returns:
             HTML string
         """
+        account_name = escape(account_name)
         html = f"""
 <!DOCTYPE html>
 <html>
@@ -181,12 +181,12 @@ class ReportGenerator:
                 pub_ip = inst.public_ips[0] if inst.public_ips else "-"
                 html += f"""
             <tr>
-                <td>{inst.id}</td>
-                <td>{inst.name}</td>
-                <td class="{status_class}">{inst.status.value}</td>
-                <td>{pub_ip}</td>
-                <td>{inst.spec}</td>
-                <td>{inst.region}</td>
+                <td>{escape(str(inst.id))}</td>
+                <td>{escape(str(inst.name))}</td>
+                <td class="{status_class}">{escape(str(inst.status.value))}</td>
+                <td>{escape(str(pub_ip))}</td>
+                <td>{escape(str(inst.spec))}</td>
+                <td>{escape(str(inst.region))}</td>
             </tr>
 """
             html += """
@@ -209,10 +209,10 @@ class ReportGenerator:
                 inst, reasons = idle_info
                 html += f"""
             <tr>
-                <td>{inst.id}</td>
-                <td>{inst.name}</td>
-                <td>{inst.status.value}</td>
-                <td>{'; '.join(reasons)}</td>
+                <td>{escape(str(inst.id))}</td>
+                <td>{escape(str(inst.name))}</td>
+                <td>{escape(str(inst.status.value))}</td>
+                <td>{escape(str('; '.join(reasons)))}</td>
             </tr>
 """
             html += """

@@ -44,7 +44,8 @@ class AnomalyDetector:
         account_id: str,
         date: Optional[str] = None,
         baseline_days: int = 30,
-        threshold_std: float = 2.0
+        threshold_std: float = 2.0,
+        account_config=None,
     ) -> List[Anomaly]:
         """
         检测成本异常
@@ -95,8 +96,13 @@ class AnomalyDetector:
                 else:
                     severity = "low"
                 
-                # 分析根因（简化版，后续可以用AI增强）
+                from cloudlens.core.billing.renewal_cause import evidence
+
+                renewal = evidence(self.db, account_id, date, account_config)
                 root_cause = self._analyze_root_cause(account_id, date, current_cost, baseline)
+                if renewal:
+                    # This legacy detector uses cash payments, not the pretax daily ledger.
+                    root_cause += "；同期有" + renewal["summary"]
                 
                 anomaly = Anomaly(
                     id=f"{account_id}-{date}",

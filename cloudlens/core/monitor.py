@@ -1,38 +1,46 @@
-
-import json
-import logging
 import datetime
-from typing import List, Dict, Any, Optional, Tuple
+import logging
+from typing import Any, Dict, List
 
 from aliyunsdkcore.client import AcsClient
-from aliyunsdkcore.request import CommonRequest
+
 from cloudlens.core.config import CloudAccount
+from cloudlens.core.services.metric_series import collect, fetch, number
+from cloudlens.core.services.utilization import IO_METRICS
 
 logger = logging.getLogger(__name__)
+
+
+class UnsupportedProduct(ValueError):
+    """No hourly collector configured for this product."""
+
 
 class CloudMonitor:
     """阿里云云监控 (CMS) 客户端封装"""
 
-    def __init__(self, account_config: CloudAccount):
+    def __init__(self, account_config: CloudAccount, *, history=None, region=""):
         self.client = AcsClient(
             account_config.access_key_id,
             account_config.access_key_secret,
-            "cn-hangzhou"  # CMS API 通常使用 cn-hangzhou 或与资源同地域，这里默认杭州即可
+            "cn-hangzhou",  # CMS API 通常使用 cn-hangzhou 或与资源同地域，这里默认杭州即可
         )
         self.account_name = account_config.name
+        self.history = history
+        self.region = region
+        self.scope = account_config.access_key_id
 
     def get_metric_statistics(
-        self, 
-        namespace: str, 
-        metric_name: str, 
-        dimensions: str, 
-        start_time: datetime.datetime, 
+        self,
+        namespace: str,
+        metric_name: str,
+        dimensions: str,
+        start_time: datetime.datetime,
         end_time: datetime.datetime,
-        period: int = 3600  # 默认 1 小时精度
+        period: int = 3600,  # 默认 1 小时精度
     ) -> List[Dict[str, Any]]:
         """
         获取监控数据统计值 (DescribeMetricList)
-        
+
         Args:
             namespace: 命名空间 (e.g., acs_ecs_dashboard)
             metric_name: 指标名称 (e.g., CPUUtilization)
@@ -40,219 +48,133 @@ class CloudMonitor:
             start_time: 开始时间
             end_time: 结束时间
             period: 聚合周期(秒)
-            
+
         Returns:
             指标数据列表
         """
-        try:
-            request = CommonRequest()
-            request.set_domain("metrics.aliyuncs.com")
-            request.set_version("2019-01-01")
-            request.set_action_name("DescribeMetricList")
-            request.set_protocol_type("https")
-            
-            request.add_query_param("Namespace", namespace)
-            request.add_query_param("MetricName", metric_name)
-            request.add_query_param("Dimensions", dimensions)
-            request.add_query_param("StartTime", int(start_time.timestamp() * 1000))
-            request.add_query_param("EndTime", int(end_time.timestamp() * 1000))
-            request.add_query_param("Period", str(period))
-            
-            response = self.client.do_action_with_exception(request)
-            data = json.loads(response)
-            
-            # CMS 返回的 Datapoints 是 JSON 字符串，需要二次解析
-            if "Datapoints" in data and data["Datapoints"]:
-                return json.loads(data["Datapoints"])
-            return []
-            
-        except Exception as e:
-            logger.error(f"Failed to fetch metrics for {dimensions}: {e}")
-            return []
+        if period <= 0:
+            raise ValueError("period must be positive")
+        rows, status = fetch(self.client, namespace, metric_name, dimensions, start_time, end_time, period)
+        if status not in ("ok", "no_samples"):
+            logger.warning("CMS %s/%s %s", namespace, metric_name, status)
+        return rows
 
     @staticmethod
-    def summarize_datapoints(datapoints: List[Dict[str, Any]]) -> Tuple[float, Optional[float]]:
-        """汇总监控数据点
+    def summarize_datapoints(datapoints):
+        peaks = [number(p.get("Maximum")) for p in datapoints]
+        averages = [number(p.get("Average")) for p in datapoints]
+        values = [v for v in averages if v is not None]
+        return max((v for v in peaks if v is not None), default=0.0), sum(values) / len(values) if values else None
 
-        Args:
-            datapoints: DescribeMetricList 返回的数据点列表
-
-        Returns:
-            (最大值, 平均值)。无数据时最大值为 0.0，平均值为 None（表示数据缺失，而非 0）
-        """
-        if not datapoints:
-            return 0.0, None
-        maximums = [float(p.get("Maximum", 0) or 0) for p in datapoints]
-        averages = [float(p["Average"]) for p in datapoints if p.get("Average") is not None]
-        avg = sum(averages) / len(averages) if averages else None
-        return max(maximums), avg
-
-    def get_ecs_metrics(self, instance_id: str, days: int = 7) -> Dict[str, Optional[float]]:
-        """
-        获取 ECS 实例过去 N 天的关键性能指标（最大值与平均值）
-
-        Args:
-            instance_id: ECS 实例 ID
-            days: 查询天数，默认 7 天
-
-        Returns:
-            Dict: { "max_cpu": 12.5, "avg_cpu": 3.2, "avg_memory": None, ... }
-            avg_* 为 None 表示该指标无数据（如未安装云监控插件时内存无数据）
-        """
-        end_time = datetime.datetime.now()
-        start_time = end_time - datetime.timedelta(days=days)
-        dimensions = json.dumps([{"instanceId": instance_id}])
-
-        # 指标名 -> 结果键前缀；流量单位为 bits/s
-        metric_map = {
-            "CPUUtilization": "cpu",
-            "memory_usedutilization": "memory",
-            "InternetInRate": "internet_in",
-            "InternetOutRate": "internet_out",
-            "IntranetInRate": "intranet_in",
-            "IntranetOutRate": "intranet_out",
-            "DiskReadIOPS": "disk_read_iops",
-            "DiskWriteIOPS": "disk_write_iops",
-        }
-
-        result: Dict[str, Optional[float]] = {"period_days": days}
-        for metric_name, key in metric_map.items():
-            datapoints = self.get_metric_statistics(
-                "acs_ecs_dashboard", metric_name, dimensions, start_time, end_time
+    def _metrics(self, instance, days, namespace, names):
+        end = datetime.datetime.now(datetime.timezone.utc).replace(minute=0, second=0, microsecond=0)
+        result = {"period_days": days, "through": end.isoformat(), "expected_samples": days * 24}
+        dimension = {"acs_oss_dashboard": "BucketName", "acs_nas": "fileSystemId"}.get(namespace, "instanceId")
+        for metric, key in names.items():
+            stats = collect(
+                self.client,
+                self.history,
+                self.account_name,
+                self.scope,
+                self.region,
+                namespace,
+                metric,
+                dimension,
+                instance,
+                end,
+                days,
             )
-            max_value, avg_value = self.summarize_datapoints(datapoints)
-            result[f"max_{key}"] = max_value
-            result[f"avg_{key}"] = avg_value
+            result[key + "_samples"] = stats["samples"]
+            result[key + "_status"] = stats["status"]
+            # Existing recommendation consumers only accept complete windows.
+            for field, prefix in (("avg", "avg_"), ("peak", "max_"), ("p95", "p95_")):
+                result[prefix + key] = stats[field] if stats["status"] == "complete" else None
         return result
 
-    def get_rds_metrics(self, instance_id: str, days: int = 7) -> Dict[str, float]:
-        """
-        获取 RDS 实例过去 N 天的关键性能指标
-        
-        Args:
-            instance_id: RDS 实例 ID
-            days: 查询天数，默认 7 天
-            
-        Returns:
-            Dict: { "max_cpu": 15.3, "max_memory": 60.5, "max_connections": 120, ... }
-        """
-        end_time = datetime.datetime.now()
-        start_time = end_time - datetime.timedelta(days=days)
-        dimensions = json.dumps([{"instanceId": instance_id}])
-        
-        # 1. CPU Utilization
-        cpu_data = self.get_metric_statistics(
-            "acs_rds_dashboard", "CPUUtilization", dimensions, start_time, end_time
+    def get_ecs_metrics(self, instance_id: str, days: int = 7):
+        return self._metrics(
+            instance_id,
+            days,
+            "acs_ecs_dashboard",
+            {
+                "CPUUtilization": "cpu",
+                "memory_usedutilization": "memory",
+                "InternetInRate": "internet_in",
+                "InternetOutRate": "internet_out",
+                "IntranetInRate": "intranet_in",
+                "IntranetOutRate": "intranet_out",
+                "DiskReadIOPS": "disk_read_iops",
+                "DiskWriteIOPS": "disk_write_iops",
+                **{name:key for key,name in IO_METRICS.items()},
+            },
         )
-        max_cpu = max([p.get("Maximum", 0) for p in cpu_data]) if cpu_data else 0.0
-        
-        # 2. Memory Utilization
-        memory_data = self.get_metric_statistics(
-            "acs_rds_dashboard", "MemoryUsage", dimensions, start_time, end_time
-        )
-        max_memory = max([p.get("Maximum", 0) for p in memory_data]) if memory_data else 0.0
-        
-        # 3. Connection Count
-        conn_data = self.get_metric_statistics(
-            "acs_rds_dashboard", "ConnectionUsage", dimensions, start_time, end_time
-        )
-        max_connections = max([p.get("Maximum", 0) for p in conn_data]) if conn_data else 0.0
-        
-        # 4. IOPS Utilization
-        iops_data = self.get_metric_statistics(
-            "acs_rds_dashboard", "IOPSUsage", dimensions, start_time, end_time
-        )
-        max_iops = max([p.get("Maximum", 0) for p in iops_data]) if iops_data else 0.0
-        
-        return {
-            "max_cpu": max_cpu,
-            "max_memory": max_memory,
-            "max_connections": max_connections,
-            "max_iops": max_iops,
-            "period_days": days
-        }
 
-    def get_slb_metrics(self, load_balancer_id: str, days: int = 7) -> Dict[str, float]:
-        """
-        获取 SLB 实例过去 N 天的关键性能指标
-        
-        Args:
-            load_balancer_id: SLB 实例 ID
-            days: 查询天数，默认 7 天
-            
-        Returns:
-            Dict: { "max_qps": 1000, "max_connections": 5000, ... }
-        """
-        end_time = datetime.datetime.now()
-        start_time = end_time - datetime.timedelta(days=days)
-        dimensions = json.dumps([{"instanceId": load_balancer_id}])
-        
-        # 1. QPS (Queries Per Second)
-        qps_data = self.get_metric_statistics(
-            "acs_slb_dashboard", "Qps", dimensions, start_time, end_time
+    def get_rds_metrics(self, instance_id: str, days: int = 7):
+        return self._metrics(
+            instance_id,
+            days,
+            "acs_rds_dashboard",
+            {
+                "CpuUsage": "cpu",
+                "MemoryUsage": "memory",
+                "ConnectionUsage": "connections",
+                "IOPSUsage": "iops",
+                "DiskUsage": "storage",
+            },
         )
-        max_qps = max([p.get("Maximum", 0) for p in qps_data]) if qps_data else 0.0
-        
-        # 2. Connection Count
-        conn_data = self.get_metric_statistics(
-            "acs_slb_dashboard", "ConnectionUsage", dimensions, start_time, end_time
+
+    def get_slb_metrics(self, load_balancer_id: str, days: int = 7):
+        return self._metrics(
+            load_balancer_id,
+            days,
+            "acs_slb_dashboard",
+            {
+                "Qps": "qps",
+                "InstanceActiveConnection": "connections",
+                "InstanceNewConnection": "new_connections",
+                "InstanceTrafficRX": "traffic_in",
+                "InstanceTrafficTX": "traffic_out",
+            },
         )
-        max_connections = max([p.get("Maximum", 0) for p in conn_data]) if conn_data else 0.0
-        
-        # 3. Incoming Traffic (bits/s)
-        traffic_in_data = self.get_metric_statistics(
-            "acs_slb_dashboard", "TrafficRXNew", dimensions, start_time, end_time
+
+    def resource_metrics(self, product, iid, days=7):
+        from cloudlens.core.services.resource_review import RULES
+
+        product = {"redis": "kvstore", "nat_gw": "nat"}.get(product, product)
+        methods = {"ecs": self.get_ecs_metrics, "rds": self.get_rds_metrics, "slb": self.get_slb_metrics}
+        if product in methods:
+            return methods[product](iid, days)
+        rules = dict(
+            RULES,
+            nat=("acs_nat_gateway", ("InBpsSum", "SessionActiveConnection", "ErrorPortAllocationCount")),
+            nas=("acs_nas", ("AlignedSize", "IopsRead", "IopsWrite", "ThruputRead", "ThruputWrite")),
         )
-        max_traffic_in = max([p.get("Maximum", 0) for p in traffic_in_data]) if traffic_in_data else 0.0
-        
-        # 4. Outgoing Traffic (bits/s)
-        traffic_out_data = self.get_metric_statistics(
-            "acs_slb_dashboard", "TrafficTXNew", dimensions, start_time, end_time
-        )
-        max_traffic_out = max([p.get("Maximum", 0) for p in traffic_out_data]) if traffic_out_data else 0.0
-        
-        return {
-            "max_qps": max_qps,
-            "max_connections": max_connections,
-            "max_traffic_in": max_traffic_in,
-            "max_traffic_out": max_traffic_out,
-            "period_days": days
-        }
+        if product not in rules:
+            raise UnsupportedProduct("不支持的资源类型")
+        namespace, names = rules[product]
+        return self._metrics(iid, days, namespace, {name: name for name in names})
 
     def batch_get_metrics(
-        self,
-        resource_type: str,
-        resource_ids: List[str],
-        days: int = 7
-    ) -> Dict[str, Dict[str, float]]:
+        self, resource_type: str, resource_ids: List[str], days: int = 7
+    ) -> Dict[str, Dict[str, Any]]:
         """
         批量获取多个资源的监控指标
-        
+
         Args:
             resource_type: 资源类型 ("ecs", "rds", "slb")
             resource_ids: 资源 ID 列表
             days: 查询天数，默认 7 天
-            
+
         Returns:
             Dict: { "resource_id": { "max_cpu": 12.5, ... }, ... }
         """
         results = {}
-        
+
         for resource_id in resource_ids:
             try:
-                if resource_type == "ecs":
-                    metrics = self.get_ecs_metrics(resource_id, days)
-                elif resource_type == "rds":
-                    metrics = self.get_rds_metrics(resource_id, days)
-                elif resource_type == "slb":
-                    metrics = self.get_slb_metrics(resource_id, days)
-                else:
-                    logger.warning(f"不支持的资源类型: {resource_type}")
-                    continue
-                    
-                results[resource_id] = metrics
+                results[resource_id] = self.resource_metrics(resource_type, resource_id, days)
             except Exception as e:
                 logger.error(f"获取资源 {resource_id} 的监控指标失败: {e}")
                 results[resource_id] = {}
-        
+
         return results

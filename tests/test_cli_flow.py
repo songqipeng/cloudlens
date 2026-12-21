@@ -1,7 +1,7 @@
 import pytest
 from unittest.mock import MagicMock, patch
-from cloudlens.click.testing import CliRunner
-from cloudlens.cli.main from cloudlens import cli
+from click.testing import CliRunner
+from cloudlens.cli.main import cli
 from cloudlens.cli.utils import get_provider
 from cloudlens.core.config import CloudAccount
 from cloudlens.models.resource import UnifiedResource, ResourceType, ResourceStatus
@@ -17,14 +17,24 @@ def create_mock_resource(id, name, type, status, region="cn-hangzhou"):
         resource_type=type,
         status=status
     )
+    r.charge_type="PrePaid"
     r.public_ips = ["1.2.3.4"]
     r.private_ips = ["192.168.1.1"]
     r.expired_time = datetime.now() + timedelta(days=60)
     return r
 
 @pytest.fixture
-def mock_config_manager():
-    with patch("core.config.ConfigManager") as MockCM:
+def mock_config_manager(monkeypatch,tmp_path):
+    monkeypatch.setenv("HOME",str(tmp_path))
+    monkeypatch.setenv("COLUMNS","160")
+    monkeypatch.setattr("cloudlens.core.services.analysis_service.AnalysisService.regions_for",lambda _:["cn-hangzhou"])
+
+    monkeypatch.setattr("cloudlens.cli.commands.query_cmd.CacheManager",MagicMock(return_value=MagicMock(get=MagicMock(return_value=None))))
+    monkeypatch.setattr("cloudlens.core.structured_logging.setup_structured_logging",MagicMock())
+
+    with patch("cloudlens.core.config.ConfigManager") as MockCM:
+        for module in ("config_cmd","query_cmd","analyze_cmd"):
+            monkeypatch.setattr("cloudlens.cli.commands."+module+".ConfigManager",MockCM)
         cm = MockCM.return_value
         
         # Mock accounts
@@ -38,9 +48,10 @@ def mock_config_manager():
 
 @pytest.fixture
 def mock_provider():
-    with patch("cli.utils.get_provider") as mock_get_prov:
+    with patch("cloudlens.cli.commands.query_cmd.get_provider") as mock_get_prov, patch("cloudlens.core.provider_factory.get_provider",mock_get_prov):
         provider = MagicMock()
         provider.provider_name = "aliyun"
+        provider.check_instances_count.return_value=2
         mock_get_prov.return_value = provider
         
         # Mock ECS
@@ -153,17 +164,17 @@ def test_analyze_renewal(mock_config_manager, mock_provider):
     result = runner.invoke(cli, ["analyze", "renewal", "--days", "7", "--account", "prod"])
     assert result.exit_code == 0
     assert "i-1" in result.output
-    assert "5" in result.output # days left
+    assert "5 天" in result.output
 
 def test_analyze_tags(mock_config_manager, mock_provider):
-    with patch("core.tag_analyzer.TagAnalyzer.analyze_tag_coverage") as mock_analyze:
+    with patch("cloudlens.core.tag_analyzer.TagAnalyzer.analyze_tag_coverage") as mock_analyze:
         mock_analyze.return_value = {
             "total": 10, "tagged": 8, "untagged": 2, "coverage_rate": 80.0,
             "untagged_resources": [create_mock_resource("i-3", "no-tag", ResourceType.ECS, ResourceStatus.RUNNING)]
         }
-        with patch("core.tag_analyzer.TagAnalyzer.analyze_tag_keys") as mock_keys:
+        with patch("cloudlens.core.tag_analyzer.TagAnalyzer.analyze_tag_keys") as mock_keys:
             mock_keys.return_value = {"most_common": [("Project", 5)]}
-            with patch("core.tag_analyzer.TagAnalyzer.suggest_tag_optimization") as mock_sugg:
+            with patch("cloudlens.core.tag_analyzer.TagAnalyzer.suggest_tag_optimization") as mock_sugg:
                 mock_sugg.return_value = ["Add Project tag"]
                 
                 runner = CliRunner()
@@ -173,11 +184,11 @@ def test_analyze_tags(mock_config_manager, mock_provider):
                 assert "i-3" in result.output
 
 def test_analyze_security(mock_config_manager, mock_provider):
-    with patch("core.security_compliance.SecurityComplianceAnalyzer.detect_public_exposure") as mock_detect:
+    with patch("cloudlens.core.security_compliance.SecurityComplianceAnalyzer.detect_public_exposure") as mock_detect:
         mock_detect.return_value = [{"id": "i-1", "name": "web", "type": "ECS", "public_ips": ["1.2.3.4"], "risk_level": "High"}]
-        with patch("core.security_compliance.SecurityComplianceAnalyzer.analyze_eip_usage") as mock_eip:
+        with patch("cloudlens.core.security_compliance.SecurityComplianceAnalyzer.analyze_eip_usage") as mock_eip:
             mock_eip.return_value = {"total": 5, "bound": 4, "unbound": 1, "unbound_rate": 20.0, "unbound_eips": [{"id": "eip-x", "ip_address": "5.6.7.8"}]}
-            with patch("core.security_compliance.SecurityComplianceAnalyzer.suggest_security_improvements") as mock_sugg:
+            with patch("cloudlens.core.security_compliance.SecurityComplianceAnalyzer.suggest_security_improvements") as mock_sugg:
                 mock_sugg.return_value = ["Fix exposure"]
                 
                 runner = CliRunner()
@@ -187,19 +198,16 @@ def test_analyze_security(mock_config_manager, mock_provider):
                 assert "eip-x" in result.output
 
 def test_analyze_idle(mock_config_manager, mock_provider):
-    with patch("core.idle_detector.IdleDetector.fetch_ecs_metrics") as mock_metrics:
-        mock_metrics.return_value = {"cpu_avg": 1.0, "mem_avg": 10.0} # Low usage
-        with patch("core.idle_detector.IdleDetector.is_ecs_idle") as mock_is_idle:
-            mock_is_idle.return_value = (True, ["Low CPU usage"])
-            
-            runner = CliRunner()
-            result = runner.invoke(cli, ["analyze", "idle", "--account", "prod"])
-            assert result.exit_code == 0
-            assert "i-1" in result.output
-            assert "Low CPU usage" in result.output
+    rows=[dict(instance_id="i-1",name="web",region="cn-hangzhou",spec="2c4g",reasons=["Low CPU usage"])]
+    with patch("cloudlens.core.services.analysis_service.AnalysisService.analyze_idle_resources",return_value=(rows,False)):
+        result=CliRunner().invoke(cli,["analyze","idle","--account","prod"])
+        assert result.exit_code==0
+        assert "i-1" in result.output
+        assert "Low CPU usage" in result.output
+
 
 def test_report_generate_excel(mock_config_manager, mock_provider):
-    with patch("core.report_generator.ReportGenerator.generate_excel") as mock_gen:
+    with patch("cloudlens.core.report_generator.ReportGenerator.generate_excel") as mock_gen:
         runner = CliRunner()
         result = runner.invoke(cli, ["report", "generate", "--account", "prod", "--format", "excel", "--output", "report.xlsx"])
         assert result.exit_code == 0
@@ -207,9 +215,9 @@ def test_report_generate_excel(mock_config_manager, mock_provider):
         mock_gen.assert_called_once()
 
 def test_report_generate_html(mock_config_manager, mock_provider):
-    with patch("core.report_generator.ReportGenerator.generate_html") as mock_gen:
+    with patch("cloudlens.core.report_generator.ReportGenerator.generate_html") as mock_gen:
         mock_gen.return_value = "<html></html>"
-        with patch("core.report_generator.ReportGenerator.save_html") as mock_save:
+        with patch("cloudlens.core.report_generator.ReportGenerator.save_html") as mock_save:
             runner = CliRunner()
             result = runner.invoke(cli, ["report", "generate", "--account", "prod", "--format", "html", "--output", "report.html"])
             assert result.exit_code == 0
@@ -218,7 +226,7 @@ def test_report_generate_html(mock_config_manager, mock_provider):
             mock_save.assert_called_once()
 
 def test_topology_generate(mock_config_manager, mock_provider):
-    with patch("core.topology_generator.TopologyGenerator.generate_markdown_report") as mock_gen:
+    with patch("cloudlens.core.topology_generator.TopologyGenerator.generate_markdown_report") as mock_gen:
         mock_gen.return_value = "# Topology"
         # Mock open to avoid writing file
         with patch("builtins.open", new_callable=MagicMock):
@@ -229,14 +237,15 @@ def test_topology_generate(mock_config_manager, mock_provider):
             mock_gen.assert_called_once()
 
 def test_analyze_cost(mock_config_manager, mock_provider):
-    with patch("core.cost_analyzer.CostAnalyzer.analyze_renewal_costs") as mock_renewal:
+    with patch("cloudlens.core.cost_trend_analyzer.CostTrendAnalyzer") as trend,patch("cloudlens.core.cost_analyzer.CostAnalyzer.analyze_renewal_costs") as mock_renewal:
+        trend.return_value.record_cost_snapshot.return_value={"total_cost":100,"cost_by_type":{"ecs":100}}
         mock_renewal.return_value = {
             "total_prepaid": 5,
             "expiring_soon": [{"id": "i-1", "name": "web", "spec": "2c4g", "expire_date": "2023-12-31", "days_left": 5}]
         }
-        with patch("core.cost_analyzer.CostAnalyzer.suggest_discount_optimization") as mock_sugg:
+        with patch("cloudlens.core.cost_analyzer.CostAnalyzer.suggest_discount_optimization") as mock_sugg:
             mock_sugg.return_value = []
-            with patch("core.cost_analyzer.CostAnalyzer.calculate_monthly_estimate") as mock_est:
+            with patch("cloudlens.core.cost_analyzer.CostAnalyzer.calculate_monthly_estimate") as mock_est:
                 mock_est.return_value = {"total_monthly_estimate": 100.0, "note": "Est"}
                 
                 runner = CliRunner()
@@ -248,7 +257,7 @@ def test_analyze_cost(mock_config_manager, mock_provider):
 
 def test_query_tencent_cvm(mock_config_manager):
     # Need to mock get_provider to return a provider with provider_name='tencent'
-    with patch("cli.utils.get_provider") as mock_get_prov:
+    with patch("cloudlens.cli.commands.query_cmd.get_provider") as mock_get_prov, patch("cloudlens.core.provider_factory.get_provider",mock_get_prov):
         provider = MagicMock()
         provider.provider_name = "tencent"
         provider.list_instances.return_value = [

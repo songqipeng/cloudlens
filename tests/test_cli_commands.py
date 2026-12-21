@@ -55,7 +55,7 @@ def main():
     # 测试 CLI 模块导入
     print("\n1. 测试 CLI 模块导入...")
     try:
-        from cloudlens.cli.main from cloudlens import cli
+        from cloudlens.cli.main import cli
         print("   ✅ CLI 主模块导入成功")
     except Exception as e:
         print(f"   ❌ CLI 主模块导入失败: {e}")

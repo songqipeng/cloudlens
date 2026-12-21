@@ -202,6 +202,12 @@ class IdleDetector:
             "avg_network_bps": _round(network),
         }
 
+        from cloudlens.core.services.utilization import high_peak, incomplete
+
+        if high_peak(m):
+            return EcsIdleAssessment(LEVEL_NORMAL, ["CPU、内存、内网或磁盘 IOPS 峰值达到 80%"], metrics=summary)
+        if "expected_samples" in m and incomplete(m, m.get("period_days", observation_days)):
+            return EcsIdleAssessment(LEVEL_NO_DATA, ["容量指标缺失或小时采样不完整，暂停闲置判断"], metrics=summary)
         if cpu is None:
             return EcsIdleAssessment(
                 LEVEL_NO_DATA, ["未获取到 CPU 监控数据，无法判定"], billing_advice=billing_advice, metrics=summary

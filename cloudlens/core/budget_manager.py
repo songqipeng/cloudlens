@@ -131,6 +131,7 @@ class BudgetStatus:
     days_total: int          # 总天数
     predicted_spend: Optional[float] = None  # 预测支出
     predicted_overspend: Optional[float] = None  # 预测超支
+    products: Optional[List[str]] = None
     alerts_triggered: List[Dict] = None      # 已触发的告警
     
     def __post_init__(self):
@@ -668,7 +669,8 @@ class BudgetStorage:
         self,
         budget: Budget,
         account_id: str,
-        bill_storage_manager = None
+        bill_storage_manager = None,
+        record_history: bool = True,
     ) -> BudgetStatus:
         """
         计算预算状态
@@ -681,79 +683,46 @@ class BudgetStorage:
         Returns:
             预算状态
         """
-        now = datetime.now()
-        
-        # 计算已过天数和总天数
-        days_total = (budget.end_date - budget.start_date).days
-        days_elapsed = (now - budget.start_date).days
-        days_elapsed = max(0, min(days_elapsed, days_total))
-        
-        # 计算已支出
+        from cloudlens.core.bill_sync import TZ, ensure_schedule
+        now = datetime.now(TZ).replace(tzinfo=None)
+        start = budget.start_date.date()
+        end = budget.end_date.date()
+        cutoff = min(now.date(), end)
+        days_total = (end-start).days
+        days_elapsed = max(0, (cutoff-start).days)
         spent = 0.0
-        
-        if bill_storage_manager:
-            try:
-                # 从账单数据库获取实际支出
-                # 使用BillStorageManager的数据库抽象层
-                db = bill_storage_manager.db
-                placeholder = "%s" if bill_storage_manager.db_type == "mysql" else "?"
-                
-                # 计算预算周期内的支出
-                start_date_str = budget.start_date.strftime('%Y-%m-%d')
-                end_date_str = min(now, budget.end_date).strftime('%Y-%m-%d')
-                
-                if budget.type == BudgetType.TOTAL:
-                    # 总预算：查询所有支出
-                    rows = db.query(f"""
-                        SELECT SUM(pretax_amount) as total
-                        FROM bill_items
-                        WHERE account_id = {placeholder}
-                            AND billing_date >= {placeholder}
-                            AND billing_date <= {placeholder}
-                            AND pretax_amount IS NOT NULL
-                    """, (account_id, start_date_str, end_date_str))
-                elif budget.type == BudgetType.SERVICE:
-                    # 按服务预算：需要解析service_filter
-                    service_filter = json.loads(budget.service_filter) if budget.service_filter else {}
-                    if service_filter.get('services'):
-                        placeholders = ','.join([placeholder for _ in service_filter['services']])
-                        rows = db.query(f"""
-                            SELECT SUM(pretax_amount) as total
-                            FROM bill_items
-                            WHERE account_id = {placeholder}
-                                AND billing_date >= {placeholder}
-                                AND billing_date <= {placeholder}
-                                AND product_name IN ({placeholders})
-                                AND pretax_amount IS NOT NULL
-                        """, (account_id, start_date_str, end_date_str, *service_filter['services']))
-                    else:
-                        rows = db.query(f"""
-                            SELECT SUM(pretax_amount) as total
-                            FROM bill_items
-                            WHERE account_id = {placeholder}
-                                AND billing_date >= {placeholder}
-                                AND billing_date <= {placeholder}
-                                AND pretax_amount IS NOT NULL
-                        """, (account_id, start_date_str, end_date_str))
-                else:
-                    # 按标签预算：需要匹配虚拟标签（TODO: 实现标签匹配）
-                    rows = db.query(f"""
-                        SELECT SUM(pretax_amount) as total
-                        FROM bill_items
-                        WHERE account_id = {placeholder}
-                            AND billing_date >= {placeholder}
-                            AND billing_date <= {placeholder}
-                            AND pretax_amount IS NOT NULL
-                    """, (account_id, start_date_str, end_date_str))
-                
-                if rows and len(rows) > 0:
-                    row = rows[0]
-                    total = row.get('total') if isinstance(row, dict) else row[0]
-                    if total:
-                        spent = float(total)
-            except Exception as e:
-                logger.error(f"Error calculating budget spend from bills: {e}")
-        
+        products = []
+        complete = False
+        if bill_storage_manager and days_elapsed:
+            db = bill_storage_manager.db
+            params = [account_id, str(start), str(cutoff)]
+            where = "account_id=%s AND billing_date >= %s AND billing_date < %s AND currency='CNY'"
+            coverage = db.query_one(
+                "SELECT COUNT(DISTINCT billing_date) AS n FROM bill_items WHERE " + where, tuple(params))
+            complete = coverage["n"] == days_elapsed
+            ensure_schedule(db)
+            schedule = db.query_one("SELECT enabled FROM bill_sync_schedule WHERE account_id=%s", (account_id,))
+            if schedule and schedule["enabled"]:
+                count = db.query_one(
+                    """SELECT COUNT(*) n FROM bill_sync_days WHERE account_id=%s
+                       AND day >= %s AND day < %s AND verified=1""", tuple(params))
+                complete = complete and count["n"] == days_elapsed
+            if budget.type == BudgetType.SERVICE:
+                services = json.loads(budget.service_filter or "{}").get("services", [])
+                if not services:
+                    raise ValueError("Missing budget services")
+                where += " AND product_name IN (" + ",".join(["%s"]*len(services)) + ")"
+                params.extend(services)
+            elif budget.type == BudgetType.TAG:
+                if not budget.tag_filter:
+                    raise ValueError("Missing budget tag")
+                where += " AND LOCATE(%s, JSON_UNQUOTE(tag)) > 0"
+                params.append(budget.tag_filter)
+            rows = db.query("SELECT product_name,SUM(pretax_amount) AS amount FROM bill_items WHERE "
+                            + where + " GROUP BY product_name ORDER BY amount DESC",tuple(params))
+            spent = sum(float(row["amount"] or 0) for row in rows)
+            products = [row["product_name"] for row in rows if row["product_name"]][:3]
+
         # 计算剩余预算和使用率
         remaining = max(0, budget.amount - spent)
         usage_rate = BudgetCalculator.calculate_usage_rate(spent, budget.amount)
@@ -761,7 +730,7 @@ class BudgetStorage:
         # 预测支出
         predicted_spend = None
         predicted_overspend = None
-        if days_elapsed > 0:
+        if days_elapsed > 0 and complete:
             predicted_spend = BudgetCalculator.predict_spend(
                 spent, days_elapsed, days_total
             )
@@ -791,11 +760,13 @@ class BudgetStorage:
             days_total=days_total,
             predicted_spend=predicted_spend,
             predicted_overspend=predicted_overspend,
+            products=products,
             alerts_triggered=alerts_triggered
         )
         
         # 记录支出
-        self.record_spend(budget.id, now, spent, predicted_spend)
+        if record_history:
+            self.record_spend(budget.id, now, spent, predicted_spend)
         
         return status
 

@@ -16,58 +16,15 @@ router = APIRouter(prefix="/api")
 
 # ==================== 辅助函数 (Billing & Providers) ====================
 
-def _get_provider_for_account(account: Optional[str] = None):
-    """获取账号的Provider实例"""
-    cm = ConfigManager()
-    if not account:
-        ctx = ContextManager()
-        account = ctx.get_last_account()
-    if not account:
-        accounts = cm.list_accounts()
-        if accounts:
-            account = accounts[0].name
-        else:
-            raise HTTPException(status_code=404, detail="No accounts configured")
-
-    account_config = cm.get_account(account)
-    if not account_config:
-        raise HTTPException(status_code=404, detail=f"Account '{account}' not found")
-
-    from cloudlens.cli.utils import get_provider
-    return get_provider(account_config), account
+from web.backend.api.dependencies import get_provider_for_account as _get_provider_for_account
 
 
 def _get_billing_cycle_default() -> str:
     return datetime.now().strftime("%Y-%m")
 
 
-def _bss_query_bill_overview(account_config: CloudAccount, billing_cycle: str) -> List[Dict[str, Any]]:
-    """调用阿里云 BSS OpenAPI QueryBillOverview"""
-    try:
-        from aliyunsdkcore.client import AcsClient
-        from aliyunsdkcore.request import CommonRequest
-    except Exception as e:
-        raise RuntimeError(f"阿里云 SDK 不可用：{e}")
+from cloudlens.providers.aliyun.billing import query_bill_overview as _bss_query_bill_overview
 
-    import json
-    client = AcsClient(account_config.access_key_id, account_config.access_key_secret, "cn-hangzhou")
-    request = CommonRequest()
-    request.set_domain("business.aliyuncs.com")
-    request.set_version("2017-12-14")
-    request.set_action_name("QueryBillOverview")
-    request.set_method("POST")
-    request.add_query_param("BillingCycle", billing_cycle)
-
-    resp = client.do_action_with_exception(request)
-    data = json.loads(resp)
-    data_node = (data.get("Data") or {})
-    items_node = ((data_node.get("Items") or {}).get("Item")) or []
-    if not isinstance(items_node, list):
-        items_node = [items_node]
-    return [i for i in items_node if isinstance(i, dict)]
-
-
-# ==================== 折扣分析端点 ====================
 
 def _get_account_id(account_config, account_name: str) -> str:
     """

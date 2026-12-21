@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, HTTPException, Query
 
 from cloudlens.core.cache import CacheManager
-from cloudlens.core.config import ConfigManager
+from web.backend.api.dependencies import get_account
 from web.backend.api_base import handle_api_error
 
 logger = logging.getLogger(__name__)
@@ -25,35 +25,7 @@ def _get_billing_cycle_default() -> str:
     return datetime.now().strftime("%Y-%m")
 
 
-def _bss_query_bill_overview(account_config, billing_cycle: str) -> List[Dict[str, Any]]:
-    """调用阿里云 BSS OpenAPI QueryBillOverview"""
-    try:
-        from aliyunsdkcore.client import AcsClient
-        from aliyunsdkcore.request import CommonRequest
-    except Exception as e:
-        raise RuntimeError(f"阿里云 SDK 不可用：{e}")
-
-    import json
-
-    client = AcsClient(
-        account_config.access_key_id,
-        account_config.access_key_secret,
-        "cn-hangzhou",
-    )
-    request = CommonRequest()
-    request.set_domain("business.aliyuncs.com")
-    request.set_version("2017-12-14")
-    request.set_action_name("QueryBillOverview")
-    request.set_method("POST")
-    request.add_query_param("BillingCycle", billing_cycle)
-
-    resp = client.do_action_with_exception(request)
-    data = json.loads(resp)
-    data_node = (data.get("Data") or {})
-    items_node = ((data_node.get("Items") or {}).get("Item")) or []
-    if not isinstance(items_node, list):
-        items_node = [items_node]
-    return [i for i in items_node if isinstance(i, dict)]
+from cloudlens.providers.aliyun.billing import query_bill_overview as _bss_query_bill_overview
 
 
 @router.get("/billing/overview")
@@ -63,17 +35,10 @@ def get_billing_overview(
 ):
     """获取账单概览（委托成本模块的 BSS 聚合）"""
     try:
-        from web.backend.api.v1.costs import _get_billing_overview_totals
+        from web.backend.services.cost_service import get_billing_overview_totals as _get_billing_overview_totals
 
-        cm = ConfigManager()
-        if not account:
-            accounts = cm.list_accounts()
-            if not accounts:
-                raise HTTPException(status_code=404, detail="No accounts configured")
-            account = accounts[0].name
-        account_config = cm.get_account(account)
-        if not account_config:
-            raise HTTPException(status_code=404, detail=f"Account '{account}' not found")
+        account_config = get_account(account)
+        account = account_config.name
         totals = _get_billing_overview_totals(account_config, billing_cycle)
         return {
             "success": True,
@@ -115,15 +80,8 @@ def get_billing_discounts(
     用于折扣页在本地无折扣明细时的产品列表兜底。
     """
     try:
-        cm = ConfigManager()
-        if not account:
-            accounts = cm.list_accounts()
-            if not accounts:
-                raise HTTPException(status_code=404, detail="No accounts configured")
-            account = accounts[0].name
-        account_config = cm.get_account(account)
-        if not account_config:
-            raise HTTPException(status_code=404, detail=f"Account '{account}' not found")
+        account_config = get_account(account)
+        account = account_config.name
         provider = getattr(account_config, "provider", None) or "aliyun"
         if provider != "aliyun":
             raise HTTPException(status_code=400, detail="当前仅支持阿里云账单（BSS OpenAPI）")

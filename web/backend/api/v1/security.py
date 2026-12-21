@@ -15,25 +15,7 @@ router = APIRouter(prefix="/api")
 
 # ==================== 辅助函数 ====================
 
-def _get_provider_for_account(account: Optional[str] = None):
-    """获取账号的Provider实例"""
-    cm = ConfigManager()
-    if not account:
-        ctx = ContextManager()
-        account = ctx.get_last_account()
-    if not account:
-        accounts = cm.list_accounts()
-        if accounts:
-            account = accounts[0].name
-        else:
-            raise HTTPException(status_code=404, detail="No accounts configured")
-
-    account_config = cm.get_account(account)
-    if not account_config:
-        raise HTTPException(status_code=404, detail=f"Account '{account}' not found")
-
-    from cloudlens.cli.utils import get_provider
-    return get_provider(account_config), account
+from web.backend.api.dependencies import get_provider_for_account as _get_provider_for_account
 
 
 # ==================== 安全检查端点 ====================
@@ -77,13 +59,10 @@ def get_security_overview(
         
         from cloudlens.core.security_compliance import SecurityComplianceAnalyzer
         from cloudlens.core.services.analysis_service import AnalysisService
-        from cloudlens.providers.aliyun.provider import AliyunProvider
+        from cloudlens.core.provider_factory import get_provider
         
         # 获取所有活跃区域
-        all_regions = AnalysisService._get_all_regions(
-            account_config.access_key_id,
-            account_config.access_key_secret
-        )
+        all_regions = AnalysisService.regions_for(account_config)
         
         all_instances = []
         all_rds = []
@@ -94,12 +73,7 @@ def get_security_overview(
         # 遍历所有区域获取资源
         for region in all_regions:
             try:
-                region_provider = AliyunProvider(
-                    account_name=account_name,
-                    access_key=account_config.access_key_id,
-                    secret_key=account_config.access_key_secret,
-                    region=region,
-                )
+                region_provider = get_provider(account_config, region)
                 
                 # 快速检查是否有 ECS 实例，避免无谓的详细查询
                 count = region_provider.check_instances_count()
@@ -140,12 +114,7 @@ def get_security_overview(
         total_eips = []
         for region in all_regions:
             try:
-                region_provider = AliyunProvider(
-                    account_name=account_name,
-                    access_key=account_config.access_key_id,
-                    secret_key=account_config.access_key_secret,
-                    region=region,
-                )
+                region_provider = get_provider(account_config, region)
                 eips = region_provider.list_eip() if hasattr(region_provider, 'list_eip') else []
                 total_eips.extend(eips)
             except:
@@ -300,13 +269,10 @@ def get_security_checks(
         
         from cloudlens.core.security_compliance import SecurityComplianceAnalyzer
         from cloudlens.core.services.analysis_service import AnalysisService
-        from cloudlens.providers.aliyun.provider import AliyunProvider
+        from cloudlens.core.provider_factory import get_provider
         
         # 获取所有活跃区域
-        all_regions = AnalysisService._get_all_regions(
-            account_config.access_key_id,
-            account_config.access_key_secret
-        )
+        all_regions = AnalysisService.regions_for(account_config)
         
         all_instances = []
         all_rds = []
@@ -316,12 +282,7 @@ def get_security_checks(
         
         for region in all_regions:
             try:
-                region_provider = AliyunProvider(
-                    account_name=account_name,
-                    access_key=account_config.access_key_id,
-                    secret_key=account_config.access_key_secret,
-                    region=region,
-                )
+                region_provider = get_provider(account_config, region)
                 
                 count = region_provider.check_instances_count()
                 if count > 0:
@@ -352,12 +313,7 @@ def get_security_checks(
         total_eips = []
         for region in all_regions:
             try:
-                region_provider = AliyunProvider(
-                    account_name=account_name,
-                    access_key=account_config.access_key_id,
-                    secret_key=account_config.access_key_secret,
-                    region=region,
-                )
+                region_provider = get_provider(account_config, region)
                 eips = region_provider.list_eip() if hasattr(region_provider, 'list_eip') else []
                 total_eips.extend(eips)
             except:
@@ -487,24 +443,16 @@ def trigger_deep_scan(account: Optional[str] = None):
         from cloudlens.core.security_compliance import SecurityComplianceAnalyzer
         from cloudlens.core.security_scanner import PublicIPScanner
         from cloudlens.core.services.analysis_service import AnalysisService
-        from cloudlens.providers.aliyun.provider import AliyunProvider
+        from cloudlens.core.provider_factory import get_provider
         
         # 获取所有区域
-        all_regions = AnalysisService._get_all_regions(
-            account_config.access_key_id,
-            account_config.access_key_secret
-        )
+        all_regions = AnalysisService.regions_for(account_config)
         
         all_exposed = []
         
         for region in all_regions:
             try:
-                region_provider = AliyunProvider(
-                    account_name=account_name,
-                    access_key=account_config.access_key_id,
-                    secret_key=account_config.access_key_secret,
-                    region=region,
-                )
+                region_provider = get_provider(account_config, region)
                 
                 # 获取该区域的所有资源
                 instances = region_provider.list_instances()

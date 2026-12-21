@@ -6,7 +6,7 @@
 """
 
 import logging
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Dict, List, Optional, Set
 from dataclasses import dataclass
 from enum import Enum
@@ -166,6 +166,8 @@ class BillingDataValidator:
             if value is not None:
                 try:
                     decimal_value = Decimal(str(value))
+                    if not decimal_value.is_finite():
+                        raise ValueError("Non-finite amount")
                     # 检查是否为负数（某些字段不应为负）
                     if field in ['PretaxGrossAmount', 'PretaxAmount'] and decimal_value < 0:
                         result.add_issue(ValidationIssue(
@@ -176,7 +178,7 @@ class BillingDataValidator:
                             value=str(value),
                             suggestion='Check data source or calculation logic'
                         ))
-                except (ValueError, TypeError):
+                except (ValueError, TypeError, InvalidOperation):
                     result.add_issue(ValidationIssue(
                         level=ValidationLevel.ERROR,
                         code='INVALID_NUMERIC_VALUE',
@@ -216,7 +218,7 @@ class BillingDataValidator:
                     suggestion='Check if other discounts/coupons are included'
                 ))
 
-        except (ValueError, TypeError) as e:
+        except (ValueError, TypeError, InvalidOperation) as e:
             logger.warning(f"Error checking logical consistency for {item_id}: {e}")
 
     def _check_date_format(self, item: Dict, item_id: str, result: ValidationResult):

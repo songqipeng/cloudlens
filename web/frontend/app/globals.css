@@ -1,47 +1,15 @@
 @import "tailwindcss";
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
 :root {
-  /* Finout 风格 - 深色主题为主 */
-  --background: #0a0a0f;
-  --foreground: #fafafa;
-  
-  --card: rgba(15, 15, 20, 0.8);
-  --card-foreground: #fafafa;
-  
-  --popover: rgba(15, 15, 20, 0.95);
-  --popover-foreground: #fafafa;
-  
-  --primary: #3b82f6; /* Blue 500 - Finout 主色 */
-  --primary-foreground: #ffffff;
-  
-  --secondary: #1e293b; /* Slate 800 */
-  --secondary-foreground: #fafafa;
-  
-  --muted: #1e293b;
-  --muted-foreground: #94a3b8; /* Slate 400 */
-  
-  --accent: #1e293b;
-  --accent-foreground: #fafafa;
-  
-  --destructive: #ef4444; /* Red 500 */
-  --destructive-foreground: #ffffff;
-  
-  --border: rgba(255, 255, 255, 0.1); /* 半透明边框 */
-  --input: rgba(255, 255, 255, 0.05);
-  --ring: #3b82f6;
-  
-  --radius: 0.75rem; /* 12px - Finout 标准圆角 */
-  
-  /* 设计系统扩展 - 语义化颜色 */
-  --success: #10b981;
-  --success-foreground: #ffffff;
-  --warning: #f59e0b;
-  --warning-foreground: #ffffff;
-  --error: #ef4444;
-  --error-foreground: #ffffff;
-  --info: #6366f1;
-  --info-foreground: #ffffff;
-  
+  /* Workspace colors are defined in desktop.css. */
+  --destructive-foreground: #fff;
+  --success-foreground: #fff;
+  --warning-foreground: #fff;
+  --error: var(--destructive);
+  --error-foreground: #fff;
+  --info: var(--primary);
+  --info-foreground: var(--primary-foreground);
   /* 间距系统（4px基础单位） */
   --space-1: 4px;
   --space-2: 8px;
@@ -68,7 +36,7 @@
   --shadow-error: 0 4px 12px rgba(239, 68, 68, 0.25);
   
   /* Finout 风格卡片 */
-  --card-border: rgba(255, 255, 255, 0.08);
+
   --card-hover-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
 }
 
@@ -115,22 +83,6 @@ body {
   font-family: 'SF Mono', 'Monaco', 'Inconsolata', 'Fira Code', 'Fira Mono', 'Droid Sans Mono', 'Source Code Pro', monospace;
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.02em;
-}
-
-/* Finout 风格卡片效果 */
-.glass {
-  background: rgba(15, 15, 20, 0.8);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
-  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
-}
-
-.glass:hover {
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
-  transform: translateY(-2px);
-  border-color: rgba(255, 255, 255, 0.12);
 }
 
 .neon-border {
@@ -286,39 +238,4 @@ html {
 ::selection {
     background: rgba(59, 130, 246, 0.3);
     color: inherit;
-}
-
-/* 兔子跑动动画 */
-@keyframes rabbit-hop {
-  0%, 100% { transform: translateY(0) rotate(0deg); }
-  25% { transform: translateY(-10px) rotate(-5deg); }
-  50% { transform: translateY(0) rotate(0deg); }
-  75% { transform: translateY(-5px) rotate(5deg); }
-}
-
-@keyframes rabbit-ear-flap {
-  0%, 100% { transform: rotate(0deg); }
-  50% { transform: rotate(-15deg); }
-}
-
-@keyframes rabbit-leg-run {
-  0%, 100% { transform: translateX(0); }
-  50% { transform: translateX(4px); }
-}
-
-@keyframes motion-line {
-  0% { transform: translateX(0) scaleX(1); opacity: 0.8; }
-  100% { transform: translateX(-40px) scaleX(0.5); opacity: 0; }
-}
-
-.animate-rabbit-hop {
-  animation: rabbit-hop 0.6s infinite ease-in-out;
-}
-
-.animate-rabbit-ear {
-  animation: rabbit-ear-flap 0.3s infinite ease-in-out;
-}
-
-.animate-motion-line {
-  animation: motion-line 0.8s infinite linear;
 }

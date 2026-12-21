@@ -4,16 +4,15 @@ Supports cron expressions, history recording, and optional webhook notification.
 """
 
 import json
-import os
 import subprocess
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
-import yaml
 from apscheduler.events import EVENT_JOB_ERROR, EVENT_JOB_EXECUTED
 from apscheduler.schedulers.background import BackgroundScheduler
 
+from cloudlens.core.schedule_config import load_schedules
 from cloudlens.utils.logger import get_logger
 
 
@@ -29,19 +28,10 @@ class APSTaskScheduler:
         self.history_path = history_path
         self.logger = get_logger("aps_scheduler")
         self.scheduler = BackgroundScheduler()
+        self.scheduler.add_listener(self._on_event, EVENT_JOB_EXECUTED | EVENT_JOB_ERROR)
 
     def load_config(self) -> Dict[str, Any]:
-        """加载调度配置"""
-        try:
-            if not os.path.exists(self.config_path):
-                self.logger.warning(f"配置文件 {self.config_path} 不存在")
-                return {}
-
-            with open(self.config_path, "r", encoding="utf-8") as f:
-                return yaml.safe_load(f) or {}
-        except Exception as e:
-            self.logger.error(f"加载配置失败: {e}")
-            return {}
+        return load_schedules(self.config_path, self.logger)
 
     def _record_history(
         self, job_name: str, command: str, success: bool, output: str = "", error: str = ""
@@ -111,7 +101,6 @@ class APSTaskScheduler:
         schedules = config.get("schedules", [])
 
         self.scheduler.remove_all_jobs()
-        self.scheduler.add_listener(self._on_event, EVENT_JOB_EXECUTED | EVENT_JOB_ERROR)
 
         self.logger.info(f"正在配置 {len(schedules)} 个 APScheduler 任务...")
 
@@ -128,20 +117,23 @@ class APSTaskScheduler:
             if not command:
                 self.logger.warning(f"  - 任务 {name} 缺少命令配置，跳过")
                 continue
-            if not cron_expr:
-                self.logger.warning(f"  - 任务 {name} 缺少 cron 表达式，跳过")
-                continue
-
             try:
+                if cron_expr:
+                    trigger, args = "cron", self._parse_cron(cron_expr)
+                elif item.get("unit") == "day_at":
+                    parts = item["interval"].split(":")
+                    if len(parts) not in (2, 3):
+                        raise ValueError("day_at 需要 HH:MM 或 HH:MM:SS")
+                    trigger = "cron"
+                    args = dict(zip(("hour", "minute", "second"), map(int, parts)))
+                else:
+                    trigger = "interval"
+                    args = {item.get("unit", "minutes"): item["interval"]}
                 self.scheduler.add_job(
-                    lambda n=name, c=command, w=webhook: self._run_command(n, c, w),
-                    "cron",
-                    id=name,
-                    **self._parse_cron(cron_expr),
-                    replace_existing=True,
+                    self._run_command, trigger, args=(name, command, webhook),
+                    id=name, replace_existing=True, **args,
                 )
-                next_run = self.scheduler.get_job(name).next_run_time
-                self.logger.info(f"  - 任务 {name} 已配置: cron={cron_expr}, 下次执行 {next_run}")
+                self.logger.info("任务 %s 已配置: %s", name, trigger)
             except Exception as e:
                 self.logger.error(f"  - 任务 {name} 配置失败: {e}")
 
@@ -157,7 +149,7 @@ class APSTaskScheduler:
 
         keys = ["minute", "hour", "day", "month", "day_of_week", "year"]
         mapping = dict(zip(keys, parts + ["*"] * (6 - len(parts))))
-        return {k: v for k, v in mapping.items() if v != "*" or k == "day_of_week"}
+        return mapping
 
     def start(self):
         """启动调度器"""

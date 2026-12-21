@@ -2,7 +2,8 @@ import logging
 import json
 from typing import List, Dict, Any, Tuple, Optional, Callable
 from cloudlens.core.idle_detector import IdleDetector
-from cloudlens.providers.aliyun.provider import AliyunProvider
+from cloudlens.core.services.utilization import high_peak, observations, save_scan, size_candidates
+from cloudlens.core.provider_factory import get_provider
 from cloudlens.core.rules_manager import RulesManager
 from cloudlens.core.cache import CacheManager
 from cloudlens.core.config import ConfigManager
@@ -13,7 +14,14 @@ logger = logging.getLogger(__name__)
 
 class AnalysisService:
     @staticmethod
-    def _get_all_regions(access_key: str, secret_key: str) -> List[str]:
+    def regions_for(account_config, *, strict=False) -> List[str]:
+        if account_config.provider == "aliyun":
+            return AnalysisService._get_all_regions(account_config.access_key_id, account_config.access_key_secret, strict=strict)
+        # No cross-region discovery until the provider implements it.
+        return [account_config.region]
+
+    @staticmethod
+    def _get_all_regions(access_key: str, secret_key: str, *, strict: bool = False) -> List[str]:
         """
         获取所有可用的阿里云region列表
         
@@ -40,6 +48,8 @@ class AnalysisService:
             logger.info(f"获取到 {len(regions)} 个可用区域")
             return regions
         except Exception as e:
+            if strict:
+                raise
             logger.warning(f"获取region列表失败，使用默认region列表: {e}")
             # 如果API调用失败，返回常用的region列表
             return [
@@ -89,10 +99,12 @@ class AnalysisService:
         rules = rm.get_rules()
 
         # 3. Get all regions
-        all_regions = AnalysisService._get_all_regions(
-            account_config.access_key_id,
-            account_config.access_key_secret
-        )
+        failed_regions = []
+        fleet = []
+        skipped = 0
+        all_regions = AnalysisService.regions_for(account_config, strict=True)
+        if not all_regions:
+            raise RuntimeError("未获取到地域列表，保留上次扫描结果")
         logger.info(f"将查询 {len(all_regions)} 个区域: {', '.join(all_regions[:5])}...")
         
         # 总进度计算：检查区域 + 查询实例 + 分析实例
@@ -111,14 +123,10 @@ class AnalysisService:
         
         for idx, region in enumerate(all_regions):
             try:
-                provider = AliyunProvider(
-                    account_name=account_config.name,
-                    access_key=account_config.access_key_id,
-                    secret_key=account_config.access_key_secret,
-                    region=region,
-                )
+                provider = get_provider(account_config, region)
                 # 快速检查：只查询第一页获取总数
-                count = provider.check_instances_count()
+                count = (provider.check_instances_count(strict=True) if account_config.provider == "aliyun"
+                         else provider.check_instances_count())
                 if count > 0:
                     regions_with_resources.append((region, provider, count))
                     logger.info(f"区域 {region}: 有 {count} 个ECS实例")
@@ -133,6 +141,7 @@ class AnalysisService:
                         "checking_regions"
                     )
             except Exception as e:
+                failed_regions.append(region)
                 logger.warning(f"检查区域 {region} 失败: {str(e)}")
                 # 继续检查其他区域
                 current_step += 1
@@ -164,6 +173,8 @@ class AnalysisService:
                     )
                 
                 instances = provider.list_instances()
+                if len(instances) != expected_count:
+                    failed_regions.append(region)
                 logger.info(f"区域 {region}: 实际获取到 {len(instances)} 个ECS实例")
                 
                 # 保存该region的provider，用于后续获取监控数据
@@ -182,6 +193,7 @@ class AnalysisService:
                         "querying_instances"
                     )
             except Exception as e:
+                failed_regions.append(region)
                 logger.warning(f"详细查询区域 {region} 的实例失败: {str(e)}")
                 # 继续查询其他区域，不中断整个流程
                 current_step += 10
@@ -191,6 +203,7 @@ class AnalysisService:
         instances = all_instances
         
         if not instances:
+            save_scan(cache, account_config, account_name, days, [], failed_regions, 0)
             # 即使没有实例，也保存空结果到缓存，避免重复查询
             if progress_callback:
                 progress_callback(total_steps, total_steps, "未找到ECS实例", "completed")
@@ -232,6 +245,7 @@ class AnalysisService:
                 # 使用对应region的provider获取监控数据
                 instance_provider = region_providers.get(inst.id)
                 if not instance_provider:
+                    skipped += 1
                     logger.warning(f"实例 {inst.id} 没有对应的provider，跳过分析")
                     continue
                 
@@ -255,6 +269,22 @@ class AnalysisService:
                     observation_days=days,
                 )
 
+                values = observations(metrics)
+                expiry = getattr(inst, "expired_time", None)
+                if expiry and account_config.provider == "aliyun":
+                    from datetime import timezone
+                    from cloudlens.core.bill_sync import TZ
+
+                    # Aliyun ExpiredTime is parsed from a UTC timestamp ending in Z.
+                    if expiry.tzinfo is None:
+                        expiry = expiry.replace(tzinfo=timezone.utc)
+                    expiry = expiry.astimezone(TZ).isoformat()
+                else:
+                    expiry = None
+                fleet.append(dict(instance_id=inst.id, name=inst.name or "-", region=inst.region,
+                                  spec=inst.spec, status=status, level=assessment.level,
+                                  expires_at=expiry, zone=inst.zone, cpu=inst.cpu, memory=inst.memory, charge_type=inst.charge_type,
+                                  idle=assessment.is_idle, metrics=values, high_peak=high_peak(values)))
                 if assessment.is_idle:
                     reasons = list(assessment.reasons)
                     if assessment.billing_advice:
@@ -269,15 +299,22 @@ class AnalysisService:
                         "priority": assessment.priority,
                         "reason": f"{assessment.label}: {'；'.join(assessment.reasons)}",
                         "reasons": reasons,
-                        "suggestion": assessment.suggestion,
+                        "suggestion": "峰值较高，请先核查业务峰值与容量需求" if high_peak(values) else assessment.suggestion,
                         "charge_type": inst.charge_type,
-                        "metrics": assessment.metrics,
+                        "metrics": {**assessment.metrics, **values},
                     })
             except Exception as e:
+                skipped += 1
                 logger.warning(f"分析实例 {inst.id if hasattr(inst, 'id') else 'unknown'} 失败: {str(e)}")
                 # 继续处理下一个实例，不中断整个分析过程
                 continue
         
+        size_candidates(fleet, days)
+        plans = {r["instance_id"]: r["sizing"] for r in fleet if "sizing" in r}
+        for item in idle_instances:
+            if item["instance_id"] in plans:
+                item["sizing"] = plans[item["instance_id"]]
+                item["suggestion"] = "查看驾驶舱容量分析，变配前核对网络、磁盘和业务需求"
         idle_instances.sort(key=lambda item: item.get("priority") or "P9")
         logger.info(f"分析完成: 共 {len(idle_instances)} 个闲置资源（从 {total_instances} 个实例中）")
         
@@ -291,6 +328,7 @@ class AnalysisService:
 
         # 6. Save to Cache (即使为空也保存，避免重复分析)
         try:
+            save_scan(cache, account_config, account_name, days, fleet, failed_regions, skipped)
             cache.set(resource_type="idle_result", account_name=account_name, data=idle_instances)
             # 同时保存到 dashboard_idle 缓存（兼容旧代码）
             cache.set(resource_type="dashboard_idle", account_name=account_name, data=idle_instances)

@@ -60,7 +60,7 @@ def resources(account, resource_type, region, no_cache, format):
     console.print(f"🔍 [cyan]正在查询 {account_obj.name} 的 {resource_type}...[/cyan]")
 
     try:
-        provider = get_provider(account_obj)
+        provider = get_provider(account_obj,use_region)
 
         # 调用相应的list方法
         if resource_type == "ecs":
@@ -69,12 +69,17 @@ def resources(account, resource_type, region, no_cache, format):
             results = provider.list_rds()
         elif resource_type == "redis":
             results = provider.list_redis()
+        elif resource_type in ("oss","eip","slb","nas"):
+            results=getattr(provider,"list_"+resource_type)()
         elif resource_type == "vpc":
             results = provider.list_vpcs()
         else:
             console.print(f"[yellow]警告: 未知的资源类型 '{resource_type}'[/yellow]")
             return
 
+        results=[x if isinstance(x,dict) else dict(InstanceId=x.id,InstanceName=x.name,Status=getattr(x.status,"value",x.status),RegionId=x.region) for x in results]
+        if resource_type=="nas":
+            results=[{"GiB":format_size(x.get("metered_size")),**x} for x in results]
         # 缓存结果
         cache.set(resource_type, account_obj.name, results, use_region)
 
@@ -166,3 +171,22 @@ def query_all(resource_types, no_cache):
                 console.print(f"  - {res_type}: [green]完成[/green]")
             except Exception as e:
                 console.print(f"  - {res_type}: [red]失败 - {e}[/red]")
+
+
+def format_size(size):
+    return f"{float(size)/2**30:.2f}" if size is not None else "-"
+
+
+def resource_alias(kind):
+    @query.command(kind)
+    @click.option("--account")
+    @click.option("--region")
+    @click.option("--no-cache",is_flag=True)
+    @click.option("--format",type=click.Choice(["table","json","csv"]),default="table")
+    @click.pass_context
+    def lookup(ctx,**kwargs):
+        return ctx.invoke(resources,resource_type=kind,**kwargs)
+
+
+for kind in ("ecs","rds","redis","oss","vpc","eip","slb","nas"):
+    resource_alias(kind)

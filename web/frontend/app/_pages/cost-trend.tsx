@@ -8,7 +8,6 @@ import { DashboardLayout } from "@/components/layout/dashboard-layout"
 import { useAccount } from "@/contexts/account-context"
 import { useLocale } from "@/contexts/locale-context"
 import { apiGet } from "@/lib/api"
-import { RabbitLoading } from "@/components/loading"
 import { Download, RefreshCw, TrendingUp, TrendingDown, Minus } from "lucide-react"
 import { Button } from "@/components/ui/button"
 
@@ -33,6 +32,8 @@ export default function CostTrendPage() {
             return
         }
 
+        let active=true
+        setSummary(null)
         async function loadSummary() {
             try {
                 setLoading(true)
@@ -41,22 +42,23 @@ export default function CostTrendPage() {
                 if (dateRange.startDate && dateRange.endDate) {
                     params.start_date = dateRange.startDate
                     params.end_date = dateRange.endDate
-                } else if (granularity === 'daily') {
+                } else {
                     params.days = days
                 }
 
                 const result = await apiGet('/dashboard/trend', params)
-                if (result?.summary) {
+                if (active && result?.summary) {
                     setSummary(result.summary)
                 }
             } catch (e) {
                 console.error("Failed to fetch summary:", e)
             } finally {
-                setLoading(false)
+                if(active)setLoading(false)
             }
         }
 
         loadSummary()
+        return ()=>{active=false}
     }, [currentAccount, granularity, days, dateRange])
 
     // 处理日期范围变化
@@ -67,7 +69,7 @@ export default function CostTrendPage() {
             const start = new Date(range.startDate)
             const end = new Date(range.endDate)
             const diffDays = Math.ceil((end.getTime() - start.getTime()) / (1000 * 60 * 60 * 24))
-            setDays(diffDays)
+            setDays(diffDays+1)
         } else if (!range.startDate && !range.endDate) {
             setDays(0)  // 全部
         }
@@ -166,20 +168,15 @@ export default function CostTrendPage() {
     const trendInfo = getTrendInfo()
     const TrendIcon = trendInfo.icon
 
-    if (loading && !summary) {
-        return (
-            <DashboardLayout>
-                <RabbitLoading />
-            </DashboardLayout>
-        )
-    }
-
     return (
         <DashboardLayout>
-            <div className="space-y-6">
+            <div className="p-6 space-y-5">
                 {/* 页面标题 - 按照设计文档 */}
                 <div>
-                    <h1 className="text-3xl font-bold">📊 {locale === 'zh' ? '成本趋势分析' : 'Cost Trend Analysis'}</h1>
+                    <h1 className="text-3xl font-bold">{locale === 'zh' ? '成本趋势分析' : 'Cost Trend Analysis'}</h1>
+                    {loading && <p role="status">{locale==="zh"?"正在加载趋势…":"Loading trend…"}</p>}
+                    {!loading && summary?.total_cost==null && <p>{locale==="zh"?"所选时段没有可用数据":"No data available for this period"}</p>}
+                    {summary?.through && <p className="text-sm mt-2 text-muted-foreground">{locale==="zh"?"已核对税前账单 · 截至":"Verified charges through"} {summary.through} · {locale==="zh"?"未核对天数":"Missing days"} {summary.missing_days}</p>}
                     <p className="text-muted-foreground mt-2">
                         {locale === 'zh' ? '查看和管理所有云资源的成本趋势' : 'View and manage cost trends for all cloud resources'}
                     </p>
@@ -188,7 +185,7 @@ export default function CostTrendPage() {
                 {/* 控制面板 - 按照设计文档布局 */}
                 <Card className="glass border border-border/50 shadow-xl">
                     <CardContent className="pt-6">
-                        <div className="space-y-4">
+                        <div className="cl-period-controls space-y-4">
                             {/* 时间范围选择 */}
                             <div>
                                 <label className="text-sm font-medium text-muted-foreground mb-2 block">
@@ -223,7 +220,7 @@ export default function CostTrendPage() {
                                                     : 'bg-muted/50 text-muted-foreground hover:bg-muted hover:text-foreground'
                                             }`}
                                         >
-                                            📊 {locale === 'zh' ? '按月' : 'Monthly'}
+                                            {locale === 'zh' ? '按月' : 'Monthly'}
                                         </button>
                                     </div>
                                 </div>
@@ -336,9 +333,9 @@ export default function CostTrendPage() {
                                 {locale === 'zh' ? '成本趋势' : 'Cost Trend'}
                             </CardTitle>
                             <CardDescription>
-                                {granularity === 'daily' 
+                                {dateRange.startDate&&dateRange.endDate?dateRange.startDate+' – '+dateRange.endDate:granularity === 'daily' && days>0
                                     ? (locale === 'zh' ? `最近${days || 30}天成本趋势` : `Cost trend for the last ${days || 30} days`)
-                                    : (locale === 'zh' ? '从有数据以来的月度成本趋势' : 'Monthly cost trend since data available')
+                                    : (locale === 'zh' ? '全部可用账期' : 'All available periods')
                                 }
                             </CardDescription>
                         </CardHeader>
@@ -357,7 +354,7 @@ export default function CostTrendPage() {
                 )}
 
                 {/* 统计摘要卡片 - 按照设计文档 */}
-                {summary && (
+                {summary?.total_cost!=null && (
                     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4">
                         <Card className="glass border border-border/50 shadow-xl">
                             <CardContent className="pt-6">
@@ -415,7 +412,7 @@ export default function CostTrendPage() {
                                 </div>
                                 <div className={`text-2xl font-bold flex items-center gap-2 ${trendInfo.color}`}>
                                     <TrendIcon className="w-6 h-6" />
-                                    {summary.trend_pct?.toFixed(1) || '0.0'}%
+                                    {summary.trend_pct==null?"—":summary.trend_pct.toFixed(1)+"%"}
                                 </div>
                                 <div className={`text-xs mt-1 ${trendInfo.color}`}>
                                     {trendInfo.text}

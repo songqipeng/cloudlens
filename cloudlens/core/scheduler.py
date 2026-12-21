@@ -5,19 +5,15 @@
 基于 schedule 库实现定时任务调度
 """
 
-import logging
-import os
 import subprocess
-import threading
 import time
 from datetime import datetime
-from pathlib import Path
 from typing import Any, Dict, List
 
 import schedule
-import yaml
 from croniter import CroniterBadCronError, croniter
 
+from cloudlens.core.schedule_config import load_schedules
 from cloudlens.utils.logger import get_logger
 
 
@@ -27,22 +23,13 @@ class TaskScheduler:
     def __init__(self, config_path: str = "schedules.yaml"):
         self.config_path = config_path
         self.logger = get_logger("scheduler")
+        self.scheduler = schedule.Scheduler()
         self.running = False
         self.tasks = []
         self.cron_jobs: List[Dict[str, Any]] = []
 
     def load_config(self) -> Dict[str, Any]:
-        """加载调度配置"""
-        try:
-            if not os.path.exists(self.config_path):
-                self.logger.warning(f"配置文件 {self.config_path} 不存在")
-                return {}
-
-            with open(self.config_path, "r", encoding="utf-8") as f:
-                return yaml.safe_load(f)
-        except Exception as e:
-            self.logger.error(f"加载配置失败: {e}")
-            return {}
+        return load_schedules(self.config_path, self.logger)
 
     def run_task(self, task_name: str, command: str):
         """执行单个任务"""
@@ -70,7 +57,7 @@ class TaskScheduler:
         config = self.load_config()
         schedules = config.get("schedules", [])
 
-        schedule.clear()
+        self.scheduler.clear()
         self.tasks = []
         self.cron_jobs = []
 
@@ -118,17 +105,17 @@ class TaskScheduler:
             try:
                 job = None
                 if unit == "seconds":
-                    job = schedule.every(interval).seconds
+                    job = self.scheduler.every(interval).seconds
                 elif unit == "minutes":
-                    job = schedule.every(interval).minutes
+                    job = self.scheduler.every(interval).minutes
                 elif unit == "hours":
-                    job = schedule.every(interval).hours
+                    job = self.scheduler.every(interval).hours
                 elif unit == "days":
-                    job = schedule.every(interval).days
+                    job = self.scheduler.every(interval).days
                 elif unit == "day_at":
                     # 每天特定时间，如 "10:30"
                     time_str = str(interval)
-                    job = schedule.every().day.at(time_str)
+                    job = self.scheduler.every().day.at(time_str)
 
                 if job:
                     job.do(job_func)
@@ -148,7 +135,7 @@ class TaskScheduler:
 
         try:
             while self.running:
-                schedule.run_pending()
+                self.scheduler.run_pending()
                 now = datetime.now()
 
                 # 处理 cron 任务
@@ -175,7 +162,6 @@ class TaskScheduler:
 
 if __name__ == "__main__":
     # 测试运行
-    import os
 
     scheduler = TaskScheduler()
     scheduler.start()

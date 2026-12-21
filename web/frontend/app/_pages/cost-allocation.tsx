@@ -6,6 +6,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { useAccount } from "@/contexts/account-context"
+import { Ownership } from "@/components/ownership"
 import { useLocale } from "@/contexts/locale-context"
 import { apiGet, apiPost, apiPut, apiDelete } from "@/lib/api"
 import { Plus, Edit, Trash2, Play, TrendingUp, DollarSign, PieChart } from "lucide-react"
@@ -55,7 +56,7 @@ export default function CostAllocationPage() {
   const { showConfirm, ConfirmComponent } = useInlineConfirm()
 
   useEffect(() => {
-    fetchData()
+    if(currentAccount) fetchData()
   }, [currentAccount])
 
   const fetchData = async () => {
@@ -64,7 +65,7 @@ export default function CostAllocationPage() {
       loadingStartTime.current = Date.now()
       const [rulesRes, resultsRes] = await Promise.all([
         apiGet("/cost-allocation/rules", { account: currentAccount }),
-        apiGet("/cost-allocation/results", { limit: 50 })
+        apiGet("/cost-allocation/results", { account: currentAccount, limit: 50 })
       ])
 
       if (rulesRes.success) {
@@ -158,6 +159,7 @@ export default function CostAllocationPage() {
           </Button>
         </div>
 
+        {currentAccount && <Ownership key={currentAccount} account={currentAccount}/>}
         {/* 标签页 */}
         <div className="flex items-center gap-2 border-b">
           <button

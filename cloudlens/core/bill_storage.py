@@ -5,6 +5,8 @@
 使用数据库抽象层，支持SQLite和MySQL
 """
 
+from collections import Counter
+from decimal import Decimal
 import logging
 import os
 from datetime import datetime
@@ -97,7 +99,8 @@ class BillStorageManager:
         self, 
         account_id: str,
         billing_cycle: str,
-        items: List[Dict]
+        items: List[Dict],
+        *, verify_day: Optional[str] = None
     ) -> Tuple[int, int]:
         """
         批量插入账单明细（优化版本：使用executemany提升性能）
@@ -124,8 +127,13 @@ class BillStorageManager:
             batch_size = 1000  # 每批插入1000条
             all_values = []
             
+            # A daily response can contain multiple charges with the same instance
+            # and billing item. Keep each occurrence, including identical amounts.
+            occurrences = Counter()
             for item in items:
                 try:
+                    key = tuple(str(item.get(k) or "").rstrip().casefold()
+                                for k in ("InstanceID", "BillingDate", "BillingItem"))
                     values = (
                         account_id,
                         billing_cycle,
@@ -139,7 +147,7 @@ class BillStorageManager:
                         float(item.get('ListPrice', 0) or 0),
                         item.get('ListPriceUnit', ''),
                         float(item.get('InvoiceDiscount', 0) or 0),
-                        float(item.get('PretaxAmount', 0) or 0),
+                        Decimal(str(item.get('PretaxAmount') or 0)),
                         float(item.get('DeductedByCoupons', 0) or 0),
                         float(item.get('DeductedByCashCoupons', 0) or 0),
                         float(item.get('DeductedByPrepaidCard', 0) or 0),
@@ -161,8 +169,9 @@ class BillStorageManager:
                         item.get('PipCode', ''),
                         item.get('ServicePeriod', ''),
                         item.get('ServicePeriodUnit', ''),
-                        json.dumps(item, ensure_ascii=False)
+                        json.dumps(item, ensure_ascii=False), occurrences[key]
                     )
+                    occurrences[key] += 1
                     all_values.append(values)
                 except Exception as e:
                     logger.warning(f"准备账单明细数据失败: {str(e)}")
@@ -185,8 +194,8 @@ class BillStorageManager:
                         instance_id, instance_config, internet_ip, intranet_ip,
                         region, zone, item, cost_unit, billing_item,
                         pip_code, service_period, service_period_unit,
-                        raw_data
-                    ) VALUES ({', '.join([placeholder] * 35)})
+                        raw_data, line_no
+                    ) VALUES ({', '.join([placeholder] * 36)})
                     ON DUPLICATE KEY UPDATE
                         product_name = VALUES(product_name),
                         product_code = VALUES(product_code),
@@ -224,14 +233,18 @@ class BillStorageManager:
                 # 分批执行（避免单次插入过多数据）
                 for i in range(0, len(all_values), batch_size):
                     batch = all_values[i:i + batch_size]
-                    try:
-                        # 使用executemany批量插入（性能优化）
-                        rows_affected = self._get_db().executemany(sql, batch)
-                        inserted += rows_affected if rows_affected > 0 else len(batch)
-                    except Exception as e:
-                        logger.warning(f"批量插入失败（批次 {i//batch_size + 1}）: {str(e)}")
-                        skipped += len(batch)
-            
+                    # A failed batch invalidates the entire import transaction.
+                    self._get_db().executemany(sql, batch)
+                    inserted += len(batch)
+
+            if verify_day:
+                check = self._get_db().query_one(
+                    """SELECT COUNT(*) AS n,SUM(pretax_amount) AS amount FROM bill_items
+                    WHERE account_id=%s AND billing_cycle=%s AND billing_date=%s""",
+                    (account_id, billing_cycle, verify_day))
+                expected = sum(Decimal(str(item.get("PretaxAmount") or 0)) for item in items)
+                if skipped or check["n"] != len(items) or check["amount"] != expected:
+                    raise ValueError("Daily bill reconciliation failed")
             self._get_db().commit()
             logger.info(f"账期 {billing_cycle} 批量插入 {inserted} 条，跳过 {skipped} 条")
             

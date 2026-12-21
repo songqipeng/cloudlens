@@ -32,9 +32,13 @@ export function CostChart({ data, account, granularity }: CostChartProps) {
     
     const [dateRange, setDateRange] = useState<CostDateRange>(getDefaultRange())
     // 初始数据为空，等待useEffect加载
+    const [ready,init]=useState(false)
+    const [busy,pending]=useState(false)
+    const [failed,fail]=useState(false)
     const [chartData, setChartData] = useState<ChartData | null>(null)
     
     useEffect(() => {
+        if(!ready)return
         let cancelled = false
         async function load() {
             try {
@@ -62,6 +66,7 @@ export function CostChart({ data, account, granularity }: CostChartProps) {
                     params.days = 30
                 }
                 
+                pending(true);fail(false)
                 const result = await apiGet('/dashboard/trend', params)
                 if (!cancelled && result?.chart_data) {
                     // 处理新格式：chart_data 可能是数组格式 [{date, total_cost, ...}] 或旧格式 {dates, costs}
@@ -74,12 +79,15 @@ export function CostChart({ data, account, granularity }: CostChartProps) {
                         // 旧格式：直接使用
                         setChartData(result.chart_data)
                     } else {
+                        fail(true)
                         console.warn("[CostChart] ⚠️ 数据格式异常:", result.chart_data)
                     }
                 }
+                if(!cancelled&&!result?.chart_data)fail(true)
             } catch (e) {
+                if(!cancelled)fail(true)
                 if (!cancelled) console.error("Failed to fetch trend:", e)
-            }
+            } finally {if(!cancelled)pending(false)}
         }
         // 总是加载数据，即使传入了初始数据
         if (account) {
@@ -89,7 +97,7 @@ export function CostChart({ data, account, granularity }: CostChartProps) {
             setChartData(data)
         }
         return () => { cancelled = true }
-    }, [dateRange, account])
+    }, [dateRange, account,ready])
     
     // 如果传入了初始数据且当前没有数据，使用初始数据
     useEffect(() => {
@@ -100,6 +108,7 @@ export function CostChart({ data, account, granularity }: CostChartProps) {
     
     // 处理日期范围变化
     const handleDateRangeChange = (range: CostDateRange) => {
+        init(true)
         setDateRange(range)
     }
     
@@ -113,7 +122,7 @@ export function CostChart({ data, account, granularity }: CostChartProps) {
     // 2. 或者数据量 <= 24 且所有日期都是月初（YYYY-MM-01格式）或日期格式为YYYY-MM
     const isMonthlyData = (() => {
         // 如果明确指定了granularity，直接使用
-        if (granularity === 'monthly') return true
+        if (granularity === 'monthly' && !dateRange.startDate) return true
         if (granularity === 'daily') return false
         
         // 否则根据数据特征判断
@@ -147,17 +156,24 @@ export function CostChart({ data, account, granularity }: CostChartProps) {
                 displayDate = date.substring(5)
             }
         }
+        const rawCost = Number(displayData.costs[index]) || 0
         return {
             date: displayDate,
             fullDate: date,  // 保存完整日期用于工具提示
-            cost: displayData.costs[index]
+            cost: Math.max(0, rawCost),
+            refund: rawCost < 0 ? rawCost : 0,
         }
     })
+    const refundTotal = displayData.costs.reduce((sum, cost) => {
+        const value = Number(cost) || 0
+        return sum + (value < 0 ? value : 0)
+    }, 0)
+    const refundDays = processedData.filter((item) => item.refund < 0)
 
     return (
         <Card className="animate-fade-in">
             <CardHeader className="pb-4">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-col gap-3">
                     <div>
                         <CardTitle className="text-xl font-semibold">{t.cost.costTrend}</CardTitle>
                         <CardDescription className="mt-1.5">
@@ -166,17 +182,26 @@ export function CostChart({ data, account, granularity }: CostChartProps) {
                                 : !dateRange.startDate && !dateRange.endDate
                                     ? t.dashboard.costTrendChart
                                     : t.cost.costTrend}
+                            {refundTotal < 0 && (
+                                <span className="block text-emerald-400">
+                                    {t.dashboard.refundTotal} ¥{refundTotal.toLocaleString('zh-CN', { maximumFractionDigits: 0 })}
+                                    {locale === 'zh' ? '。曲线按支出绘制，退款日没被抹成 0：' : '. Line shows spend. Refund days: '}
+                                    {refundDays.map((item) => `${item.fullDate || item.date} ¥${item.refund.toLocaleString('zh-CN', { maximumFractionDigits: 0 })}`).join(locale === 'zh' ? '；' : '; ')}
+                                </span>
+                            )}
                         </CardDescription>
                     </div>
                     {/* Finout 风格：日期范围选择器 */}
                     <CostDateRangeSelector 
                         onChange={handleDateRangeChange}
-                        className="flex-shrink-0"
+                        className="min-w-0 max-w-full"
                     />
                 </div>
             </CardHeader>
             <CardContent>
-                <div className="h-[450px] w-full">
+                {busy&&<p role="status">{locale==="zh"?"正在更新趋势…":"Updating…"}</p>}
+                {failed&&<p role="alert">{locale==="zh"?"趋势读取失败，请重选日期":"Trend unavailable. Select dates again."}</p>}
+                <div hidden={busy||failed} className="h-[335px] w-full">
                     <ResponsiveContainer width="100%" height="100%">
                         {isMonthlyData ? (
                             // 月度数据使用柱状图
@@ -189,7 +214,7 @@ export function CostChart({ data, account, granularity }: CostChartProps) {
                                     bottom: 40
                                 }}
                             >
-                                <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)" opacity={0.5} />
+                                <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
                                 <XAxis
                                     dataKey="date"
                                     stroke="rgba(255,255,255,0.2)"
@@ -199,16 +224,17 @@ export function CostChart({ data, account, granularity }: CostChartProps) {
                                     angle={-45}
                                     textAnchor="end"
                                     height={60}
-                                    tick={{ fill: '#94a3b8' }}
+                                    tick={{ fill: 'var(--muted-foreground)' }}
                                 />
                                 <YAxis
                                     stroke="rgba(255,255,255,0.2)"
                                     fontSize={12}
                                     tickLine={false}
                                     axisLine={false}
-                                    tick={{ fill: '#94a3b8' }}
+                                    domain={[0, 'auto']}
+                                    tick={{ fill: 'var(--muted-foreground)' }}
                                     tickFormatter={(value) => {
-                                        if (value >= 10000) return `¥${Math.round(value / 10000)}万`
+                                        if (value >= 10000) return `¥${Number((value / 10000).toFixed(3))}万`
                                         return `¥${value}`
                                     }}
                                 />
@@ -225,8 +251,12 @@ export function CostChart({ data, account, granularity }: CostChartProps) {
                                     itemStyle={{ color: '#fff', padding: '4px 0', fontSize: '14px' }}
                                     labelStyle={{ color: '#94a3b8', marginBottom: '8px', fontWeight: 600, fontSize: '12px' }}
                                     formatter={(value: any, name: any, props: any) => {
-                                        const fullDate = props.payload?.fullDate || props.payload?.date
-                                        return [`¥${Number(value).toLocaleString()}`, locale === 'zh' ? '成本' : 'Cost']
+                                        const refund = Number(props.payload?.refund) || 0
+                                        const spend = `¥${Number(value).toLocaleString()}`
+                                        const text = refund < 0
+                                            ? `${spend}（${t.dashboard.refundTotal} ¥${refund.toLocaleString()}）`
+                                            : spend
+                                        return [text, locale === 'zh' ? '支出' : 'Spend']
                                     }}
                                     labelFormatter={(label: any, payload: any) => {
                                         const fullDate = payload?.[0]?.payload?.fullDate || label
@@ -259,7 +289,7 @@ export function CostChart({ data, account, granularity }: CostChartProps) {
                                     </linearGradient>
                                 </defs>
                                 {/* Finout 风格：更淡的网格线 */}
-                                <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)" opacity={0.5} />
+                                <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
                                 <XAxis
                                     dataKey="date"
                                     stroke="rgba(255,255,255,0.2)"
@@ -270,16 +300,17 @@ export function CostChart({ data, account, granularity }: CostChartProps) {
                                     angle={displayData.dates.length > 90 ? -45 : 0}
                                     textAnchor={displayData.dates.length > 90 ? 'end' : 'middle'}
                                     height={displayData.dates.length > 90 ? 60 : 30}
-                                    tick={{ fill: '#94a3b8' }}
+                                    tick={{ fill: 'var(--muted-foreground)' }}
                                 />
                                 <YAxis
                                     stroke="rgba(255,255,255,0.2)"
                                     fontSize={12}
                                     tickLine={false}
                                     axisLine={false}
-                                    tick={{ fill: '#94a3b8' }}
+                                    domain={[0, 'auto']}
+                                    tick={{ fill: 'var(--muted-foreground)' }}
                                     tickFormatter={(value) => {
-                                        if (value >= 10000) return `¥${Math.round(value / 10000)}万`
+                                        if (value >= 10000) return `¥${Number((value / 10000).toFixed(3))}万`
                                         return `¥${value}`
                                     }}
                                 />
@@ -297,8 +328,12 @@ export function CostChart({ data, account, granularity }: CostChartProps) {
                                     itemStyle={{ color: '#fff', padding: '4px 0', fontSize: '14px' }}
                                     labelStyle={{ color: '#94a3b8', marginBottom: '8px', fontWeight: 600, fontSize: '12px' }}
                                     formatter={(value: any, name: any, props: any) => {
-                                        const fullDate = props.payload?.fullDate || props.payload?.date
-                                        return [`¥${Number(value).toLocaleString()}`, locale === 'zh' ? '成本' : 'Cost']
+                                        const refund = Number(props.payload?.refund) || 0
+                                        const spend = `¥${Number(value).toLocaleString()}`
+                                        const text = refund < 0
+                                            ? `${spend}（${t.dashboard.refundTotal} ¥${refund.toLocaleString()}）`
+                                            : spend
+                                        return [text, locale === 'zh' ? '支出' : 'Spend']
                                     }}
                                     labelFormatter={(label: any, payload: any) => {
                                         const fullDate = payload?.[0]?.payload?.fullDate || label

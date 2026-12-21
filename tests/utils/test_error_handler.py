@@ -15,7 +15,7 @@ class TestErrorHandler:
 
     def test_handle_business_error(self):
         """测试处理业务错误（4xx）"""
-        error = ClientException("400", "InvalidParameter", "参数错误")
+        error = ClientException("400", "InvalidParameter 参数错误")
         result = ErrorHandler.handle_api_error(error, "RDS", "cn-hangzhou", "rds-001")
 
         assert isinstance(result, BusinessError)
@@ -36,7 +36,7 @@ class TestErrorHandler:
 
     def test_is_retryable(self):
         """测试判断是否可重试"""
-        business_error = ClientException("400", "InvalidParameter", "参数错误")
+        business_error = ClientException("400", "InvalidParameter 参数错误")
         retryable_error = ServerException("500", "InternalError", "服务器错误")
 
         assert ErrorHandler.is_retryable(business_error) is False
@@ -44,7 +44,7 @@ class TestErrorHandler:
 
     def test_handle_region_error(self, caplog):
         """测试区域级错误处理"""
-        error = ClientException("403", "Forbidden", "权限不足")
+        error = ClientException("403", "Forbidden 权限不足")
         ErrorHandler.handle_region_error(error, "cn-hangzhou", "RDS")
 
         # 验证错误已记录但不抛出异常

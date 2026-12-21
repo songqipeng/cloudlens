@@ -115,15 +115,22 @@ class RDSAnalyzer(BaseResourceAnalyzer):
 
     def get_rds_metrics(self, region_id, instance_id):
         """获取RDS实例的监控数据"""
+        from cloudlens.core.config import CloudAccount
+        from cloudlens.core.monitor import CloudMonitor
+
+        config = CloudAccount("rds-analysis", "aliyun", self.access_key_id, self.access_key_secret, region_id)
+        stats = CloudMonitor(config).get_rds_metrics(instance_id, 14)
+        result = {}
+        for key, label in (("cpu", "CPU利用率"), ("memory", "内存利用率"), ("connections", "连接数使用率"),
+                           ("iops", "IOPS使用率"), ("storage", "存储使用率")):
+            if stats[key + "_status"] == "complete":
+                result[label] = stats["avg_" + key]
+                result[label + "峰值"] = stats["max_" + key]
+
         client = AcsClient(self.access_key_id, self.access_key_secret, region_id)
         end_time = int(round(time.time() * 1000))
-        start_time = end_time - 14 * 24 * 60 * 60 * 1000  # 14天前
-
-        # RDS监控指标（使用正确的指标名称）
+        start_time = end_time - 14 * 24 * 60 * 60 * 1000
         metrics = {
-            "CpuUsage": "CPU利用率",
-            "MemoryUsage": "内存利用率",
-            "ConnectionUsage": "连接数使用率",
             "MySQL_QPS": "每秒查询数",
             "MySQL_TPS": "每秒事务数",
             "MySQL_ComSelect": "SELECT查询数",
@@ -137,8 +144,6 @@ class RDSAnalyzer(BaseResourceAnalyzer):
             "MySQL_OpenTables": "打开表数",
             "MySQL_SelectScan": "扫描查询数",
         }
-
-        result = {}
 
         for metric_name, display_name in metrics.items():
             try:
@@ -175,14 +180,8 @@ class RDSAnalyzer(BaseResourceAnalyzer):
 
                         if count > 0:
                             result[display_name] = total / count
-                        else:
-                            result[display_name] = 0
-                    else:
-                        result[display_name] = 0
-                else:
-                    result[display_name] = 0
-            except Exception as e:
-                result[display_name] = 0
+            except Exception:
+                self.logger.debug("RDS 指标 %s 不可用", metric_name)
 
             time.sleep(0.1)  # 避免API限流
 
@@ -226,27 +225,10 @@ class RDSAnalyzer(BaseResourceAnalyzer):
 
     def is_rds_idle(self, metrics):
         """判断RDS实例是否闲置"""
-        # RDS闲置判断标准（或关系）
-        cpu_util = metrics.get("CPU利用率", 0)
-        memory_util = metrics.get("内存利用率", 0)
-        connection_usage = metrics.get("连接数使用率", 0)
-        qps = metrics.get("每秒查询数", 0)
-        tps = metrics.get("每秒事务数", 0)
-        threads_connected = metrics.get("连接线程数", 0)
-        threads_running = metrics.get("运行线程数", 0)
-
-        # 闲置条件（满足任一即判定为闲置）
-        idle_conditions = [
-            cpu_util < 10,  # CPU利用率低于10%
-            memory_util < 20,  # 内存利用率低于20%
-            connection_usage < 20,  # 连接数使用率低于20%
-            qps < 100,  # QPS低于100
-            tps < 10,  # TPS低于10
-            threads_connected < 10,  # 连接线程数低于10
-            threads_running < 5,  # 运行线程数低于5
-        ]
-
-        return any(idle_conditions)
+        limits = {"CPU利用率峰值": 30, "内存利用率峰值": 60, "连接数使用率峰值": 20,
+                  "IOPS使用率峰值": 20, "存储使用率峰值": 80, "CPU利用率": 10, "每秒查询数": 100,
+                  "每秒事务数": 10, "连接线程数": 10, "运行线程数": 5}
+        return all(metrics.get(k) is not None and 0 <= metrics[k] < limit for k, limit in limits.items())
 
     def get_idle_reason(self, metrics):
         """获取闲置原因"""
@@ -279,28 +261,9 @@ class RDSAnalyzer(BaseResourceAnalyzer):
 
     def get_optimization_suggestion(self, metrics, instance_class):
         """获取优化建议"""
-        suggestions = []
-
-        cpu_util = metrics.get("CPU利用率", 0)
-        memory_util = metrics.get("内存利用率", 0)
-        connection_usage = metrics.get("连接数使用率", 0)
-        qps = metrics.get("每秒查询数", 0)
-        tps = metrics.get("每秒事务数", 0)
-
-        if cpu_util < 10 and memory_util < 20:
-            suggestions.append("建议降配实例规格")
-        elif cpu_util < 10:
-            suggestions.append("建议降配CPU规格")
-        elif memory_util < 20:
-            suggestions.append("建议降配内存规格")
-
-        if connection_usage < 20:
-            suggestions.append("建议减少最大连接数")
-
-        if qps < 100 and tps < 10:
-            suggestions.append("建议使用更小的实例类型")
-
-        return "; ".join(suggestions) if suggestions else "建议保持当前配置"
+        if not self.is_rds_idle(metrics):
+            return "当前负载或监控覆盖不满足筛查条件，暂不建议变更"
+        return "低负载待核查，请在多产品资源筛查中核对目标规格容量及容灾余量"
 
     def get_monthly_cost(self, instance_id, instance_class, region):
         """获取RDS实例月成本（简化版本，实际需要调用BSS API）"""

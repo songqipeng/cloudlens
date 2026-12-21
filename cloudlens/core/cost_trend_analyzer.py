@@ -339,6 +339,19 @@ class CostTrendAnalyzer:
             storage = BillStorageManager(self.bills_db_path)
             db = storage.db
             
+            # 根据 account_name 获取 account_config，构造正确的 account_id
+            # account_id 格式：{access_key_id[:10]}-{account_name}
+            from cloudlens.core.config import ConfigManager
+            cm = ConfigManager()
+            account_config = cm.get_account(account_name)
+
+            if not account_config:
+                logger.warning(f"账号 '{account_name}' 未找到，无法查询账单数据")
+                return {"error": f"Account '{account_name}' not found"}
+
+            # 构造正确的 account_id 格式
+            account_id = f"{account_config.access_key_id[:10]}-{account_name}"
+
             # 计算起始和结束日期
             if start_date and end_date:
                 # 使用提供的日期范围
@@ -353,9 +366,9 @@ class CostTrendAnalyzer:
                     rows = db.query("""
                         SELECT MIN(billing_cycle) as earliest_cycle
                         FROM bill_items
-                        WHERE account_id LIKE ?
+                        WHERE account_id = ?
                             AND billing_cycle IS NOT NULL
-                    """, (f"%{account_name}%",))
+                    """, (account_id,))
                     result = rows[0] if rows else None
                     if result:
                         earliest_cycle = result['earliest_cycle'] if isinstance(result, dict) else result[0]
@@ -375,19 +388,6 @@ class CostTrendAnalyzer:
             start_billing_date = start_date_obj.strftime("%Y-%m-%d")
             end_billing_date = end_date_obj.strftime("%Y-%m-%d")
             
-            # 根据 account_name 获取 account_config，构造正确的 account_id
-            # account_id 格式：{access_key_id[:10]}-{account_name}
-            from cloudlens.core.config import ConfigManager
-            cm = ConfigManager()
-            account_config = cm.get_account(account_name)
-            
-            if not account_config:
-                logger.warning(f"账号 '{account_name}' 未找到，无法查询账单数据")
-                return {"error": f"Account '{account_name}' not found"}
-            
-            # 构造正确的 account_id 格式
-            account_id = f"{account_config.access_key_id[:10]}-{account_name}"
-            
             # 验证 account_id 是否存在（精确匹配）
             rows = db.query("""
                 SELECT DISTINCT account_id 
@@ -397,33 +397,8 @@ class CostTrendAnalyzer:
             """, (account_id,))
             
             if not rows:
-                # 如果精确匹配失败，尝试模糊匹配（兼容旧数据）
-                logger.warning(f"精确匹配失败，尝试模糊匹配: {account_id}")
-                rows = db.query("""
-                    SELECT DISTINCT account_id 
-                    FROM bill_items 
-                    WHERE account_id LIKE ?
-                    LIMIT 1
-                """, (f"%{account_name}%",))
-                
-                if not rows:
-                    logger.warning(f"未找到账号 '{account_name}' (account_id: {account_id}) 的账单数据")
-                    return {"error": "No cost history available"}
-                
-                result = rows[0]
-                matched_account_id = result['account_id'] if isinstance(result, dict) else result[0]
-                
-                if matched_account_id and matched_account_id != account_id:
-                    logger.warning(f"使用模糊匹配的 account_id: {matched_account_id} (期望: {account_id})")
-                    account_id = matched_account_id
-            else:
-                # 精确匹配成功
-                result = rows[0]
-                matched_account_id = result['account_id'] if isinstance(result, dict) else result[0]
-                account_id = matched_account_id
-            
-            logger.info(f"找到账号ID: {account_id}, 查询时间范围: {start_billing_date} 至今")
-            
+                return {"error": "No cost history available"}
+
             # 计算起始账期（YYYY-MM格式）
             start_billing_cycle = start_date_obj.strftime("%Y-%m")
             end_billing_cycle = end_date_obj.strftime("%Y-%m")

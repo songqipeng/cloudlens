@@ -4,6 +4,8 @@
 账单管理命令
 """
 
+import logging
+
 import click
 from pathlib import Path
 from datetime import datetime, timedelta
@@ -12,6 +14,7 @@ from rich.table import Table
 from rich.panel import Panel
 from rich.progress import Progress
 
+logger = logging.getLogger(__name__)
 console = Console()
 
 
@@ -411,8 +414,25 @@ def show_stats(db_path):
             traceback.print_exc()
 
 
+@bill.command("overview")
+@click.option("--account", "-a", required=True, help="账号名称")
+@click.option("--month", type=click.DateTime(formats=["%Y-%m"]), help="账期 YYYY-MM，默认当月")
+def show_overview(account, month):
+    """从本地账单读取与 Web 成本构成相同的税前净额。"""
+    from cloudlens.core.billing.overview import get_billing_overview_from_db
+    from cloudlens.core.config import ConfigManager
 
-
-
-
-
+    config = ConfigManager().get_account(account)
+    if config is None:
+        raise click.ClickException(f"账号不存在: {account}")
+    cycle = (month or datetime.now()).strftime("%Y-%m")
+    totals = get_billing_overview_from_db(config, cycle)
+    if totals is None:
+        raise click.ClickException(f"无法读取 {cycle} 的本地账单，请检查数据库和同步状态")
+    table = Table(title=f"{account} · {cycle}")
+    table.add_column("产品")
+    table.add_column("税前净额", justify="right")
+    for code, amount in sorted(totals["by_product"].items(), key=lambda item: -item[1]):
+        table.add_row(totals["by_product_name"].get(code) or code, f"{amount:,.2f}")
+    table.add_row("合计", f"{totals['total_pretax']:,.2f}")
+    console.print(table)

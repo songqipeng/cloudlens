@@ -1,5 +1,7 @@
 # CloudLens | 多云资源治理与分析平台
 
+[当前开发计划与交接记录](docs/DEVELOPMENT_PLAN.md) · [开发接续规则](AGENTS.md) · 运行 `python3 scripts/plan.py` 查看下一项任务。
+
 <div align="center">
 
 **统一视图 · 智能分析 · 安全合规 · 降本增效**
@@ -20,7 +22,7 @@
 **CloudLens** 是一款专为 FinOps 和安全团队打造的企业级多云治理平台。它集成了强大的 **CLI 命令行工具** 和极致体验的 **Web 可视化界面**，旨在解决云原生时代的资源散乱、成本失控与合规难题。
 
 ### 为什么选择 CloudLens?
-*   **统一抽象**：通过标准化的数据模型，一个界面通管 阿里云、腾讯云 及 AWS。
+*   **统一抽象**：通过统一资源模型接入阿里云和腾讯云。腾讯云使用配置地域，账单在线查询目前支持阿里云。
 *   **AI 赋能**：基于历史账单做线性回归与日均外推，洞察折扣异常。Prophet 仍在规划中。
 *   **安全加固**：深度适配 CIS Benchmark 基线检查，毫秒级识别公网暴露风险。
 *   **极客性能**：基于 Python 并发 SDK 架构，配合 MySQL 智能缓存实现海量资源秒级加载。
@@ -150,6 +152,7 @@ cd cloudlens
 - [快速开始指南](./docs/QUICK_START.md) ⭐ **必读**
 - [更新指南](./docs/UPDATE_GUIDE.md) - 如何更新到最新版本
 - [Q1功能使用指南](./docs/Q1_USER_GUIDE.md) - Q1功能详细说明
+- [架构与维护指南](./docs/PROJECT_STRUCTURE.md)
 - [本地测试指南](./docs/LOCAL_TESTING_GUIDE.md) - 详细测试步骤
 - [开发者快速开始指南](./docs/QUICK_START_FOR_DEVELOPERS.md) - 本地开发环境（可选）
 
@@ -169,7 +172,7 @@ CloudLens 为规模化运行而生：
 
 *   **[官方首页 & 文档中心](https://songqipeng.github.io/cloudlens/)**
 *   **[视频演示教程](https://songqipeng.github.io/cloudlens/video.html)**
-*   **[2026 综合路线图](./docs/COMPREHENSIVE_ROADMAP_2026.md)**
+*   **[2026 综合路线图（历史参考）](./docs/COMPREHENSIVE_ROADMAP_2026.md)**
 *   **[Q1功能使用指南](./docs/Q1_USER_GUIDE.md)** ⭐ 新功能详细使用说明（AI Chatbot、异常检测、预算管理）
 
 ---

@@ -8,9 +8,11 @@ import re
 from io import BytesIO
 from typing import Any, Dict, List, Optional, Tuple
 
+from .terms import appendix_terms, compact, positive_families, signature_hint
+
 logger = logging.getLogger(__name__)
 
-PARSER_VERSION = "1.0"
+PARSER_VERSION = "2.0"
 
 # 常见地域名 → 账单中可能出现的写法
 REGION_ALIASES = {
@@ -70,6 +72,13 @@ def parse_framework_contract_pdf(pdf_bytes: bytes) -> Dict[str, Any]:
     if not families:
         warnings.append("未解析到 ECS 规格族名单，请手工补充")
 
+    terms = appendix_terms(text)
+    unrestricted = sorted({f for t in terms if t["duration"] == "不限时长" for f in t.get("families", [])})
+    signature = signature_hint(text)
+    if signature:
+        warnings.append("以落款日作为折扣核查起点，请按双方实际确认日核准")
+    if terms:
+        warnings.append("附件条目仅用于匹配商品，地域、线路、排除条件和具体计费项请核对原文")
     regions = _parse_regions(text)
     if not regions:
         warnings.append("未解析到优惠地域，请手工补充")
@@ -83,6 +92,7 @@ def parse_framework_contract_pdf(pdf_bytes: bytes) -> Dict[str, Any]:
                 "allowed_months": months,
                 "regions": regions or ["*"],
                 "instance_families": families or [],
+                "unrestricted_families": unrestricted,
                 "exclude_gpu": True,
                 "label": "ECS 包年包月",
             }
@@ -118,6 +128,8 @@ def parse_framework_contract_pdf(pdf_bytes: bytes) -> Dict[str, Any]:
         "rules": {
             "framework_discount": discount,
             "products": products,
+            "price_terms": terms,
+            "pricing_from": signature,
         },
         "notes": "；".join(notes_bits) if notes_bits else "PDF 解析预填，请确认后发布",
         "warnings": warnings,
@@ -212,75 +224,13 @@ def _parse_allowed_months(text: str) -> List[int]:
 
 def _parse_ecs_families(text: str) -> List[str]:
     """优先抽取「等于」白名单段，避免把「排除部分规格」里的族名收进来。"""
-    families: set = set()
-
-    # 1) 优先：等于)实例规格族 后的短名单（跨行，直到排除/不等于）
-    for m in re.finditer(
-        r"\(?\s*等\s*于\s*\)?\s*实\s*例\s*规\s*格\s*族\s*[:：]?",
-        text,
-        re.IGNORECASE,
-    ):
-        chunk = text[m.end() : m.end() + 500]
-        cut = re.search(r"排除部分规格|以上条件下排除|\(不等于\)|不等于\s*GPU", chunk)
-        if cut:
-            chunk = chunk[: cut.start()]
-        for fm in re.finditer(r"ecs\.([a-z0-9]+)", chunk, re.IGNORECASE):
-            fam = f"ecs.{fm.group(1).lower()}"
-            if _is_plausible_family(fam):
-                families.add(fam)
-
-
-    # 2) 常见商务短名单兜底（若正文能命中）
-    for fam in (
-        "ecs.r8i",
-        "ecs.u1",
-        "ecs.e",
-        "ecs.g7",
-        "ecs.g6e",
-        "ecs.t5",
-        "ecs.hfr9i",
-        "ecs.g6",
-        "ecs.c7",
-        "ecs.r7",
-    ):
-        if fam in text.lower().replace(" ", "") or fam in text.lower():
-            # 仅当出现在非「排除」邻近时更可信；这里作补充
-            if fam not in families:
-                # 检查附近 80 字是否在讲排除
-                idx = text.lower().find(fam)
-                if idx >= 0:
-                    window = text[max(0, idx - 40) : idx + 40]
-                    if "排除" not in window and "不等于" not in window:
-                        families.add(fam)
-
-    # 3) 仍为空则保守扫描全文短规格族，但强过滤内部码
-    if not families:
-        for m in re.finditer(r"ecs\.([a-z0-9]+)", text, re.IGNORECASE):
-            fam = f"ecs.{m.group(1).lower()}"
-            if _is_plausible_family(fam):
-                families.add(fam)
-
-    return sorted(families)[:20]
-
-
-def _is_plausible_family(fam: str) -> bool:
-    if re.search(r"\d+xlarge|large$|medium$|small$", fam):
-        return False
-    short = fam.split(".")[-1]
-    if len(fam) > 24 or len(short) > 10:
-        return False
-    if short.startswith(("ebm", "sgn", "gn", "ga")):
-        return False
-    if short.endswith("-") or not re.match(r"^[a-z]+[0-9]*[a-z]*$", short):
-        return False
-    return True
-
+    return positive_families(text)
 
 
 def _parse_regions(text: str) -> List[str]:
     regions: List[str] = []
     for name, aliases in REGION_ALIASES.items():
-        if name in text or any(a in text for a in aliases if len(a) > 2):
+        if compact(name) in compact(text) or any(a in text for a in aliases if len(a) > 2):
             # 存规范名 + 别名，扫描时宽松匹配
             regions.append(name)
             for a in aliases:

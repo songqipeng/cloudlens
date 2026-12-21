@@ -1,6 +1,8 @@
 "use client"
 
-import { createContext, useContext, useState, useEffect, ReactNode } from "react"
+import { createContext, useContext, useState, useEffect, useCallback, ReactNode } from "react"
+
+import { useAuth } from "./auth-context"
 
 interface Account {
     name: string
@@ -39,6 +41,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     // 否则会导致 SSR HTML 与客户端首帧不一致（hydration failed）。
     // 账号解析放到 useEffect 中完成（AccountSync 也会在 /a/[account] 路由下同步账号）。
     const [currentAccount, setCurrentAccountState] = useState<string | null>(null)
+    const { user, loading: authLoading } = useAuth()
     const [accounts, setAccounts] = useState<Account[]>([])
     const [loading, setLoading] = useState(true)
 
@@ -61,10 +64,10 @@ export function AccountProvider({ children }: { children: ReactNode }) {
                     ? 'http://localhost:8000/api'
                     : `${window.location.origin}/api`)
                 : 'http://127.0.0.1:8000/api'
-            let res = await fetch(`${apiBase}/settings/accounts`)
+            let res = await fetch(`${apiBase}/settings/accounts`, {credentials:"include"})
             if (!res.ok) {
                 // 如果新接口失败，回退到旧接口
-                res = await fetch(`${apiBase}/accounts`)
+                res = await fetch(`${apiBase}/accounts`, {credentials:"include"})
             }
             if (res.ok) {
                 const response = await res.json()
@@ -80,6 +83,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
                     : (getAccountFromPathname() || localStorage.getItem("currentAccount") || currentAccount)
 
                 // 如果当前账号不在列表中，重置为第一个账号或 null
+                if (getAccountFromPathname()) return
                 if (selected && !data.find((acc: Account) => acc.name === selected)) {
                     if (data.length > 0) {
                         setCurrentAccountState(data[0].name)
@@ -102,10 +106,17 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     }
 
     useEffect(() => {
+        if (authLoading) return
+        if (user?.role !== "admin") {
+            setAccounts([])
+            setLoading(false)
+            return
+        }
+        setLoading(true)
         refreshAccounts()
-    }, [])
+    }, [authLoading,user])
 
-    const setCurrentAccount = (account: string | null) => {
+    const setCurrentAccount = useCallback((account: string | null) => {
         console.log('[AccountContext] 设置账号:', account)
         setCurrentAccountState(account)
         if (account) {
@@ -114,7 +125,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
         } else {
             localStorage.removeItem("currentAccount")
         }
-    }
+    }, [])
 
     return (
         <AccountContext.Provider value={{

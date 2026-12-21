@@ -109,3 +109,10 @@ test-recordings/**/*.jpeg
 web/frontend/test-recordings/**/*
 web/frontend/playwright-report/**/*
 web/frontend/test-results/**/*
+
+# 本机工作树、演示录屏、导出件和测试截图可能包含私有账号与费用
+/.claude/worktrees/
+/artifacts/
+/output/
+/tmp/
+/web/frontend/insights_failure.png

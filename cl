@@ -21,26 +21,9 @@ if _venv_python.exists():
         os.execv(str(_venv_python), [str(_venv_python), str(ROOT / "cl"), *sys.argv[1:]])
 
 
-def _load_project_env() -> None:
-    """加载项目根目录 .env，让本机 CLI 能连 Docker 映射出来的 MySQL。"""
-    root = Path(__file__).resolve().parent
-    for name in (".env.local", ".env"):
-        path = root / name
-        if not path.is_file():
-            continue
-        for raw in path.read_text(encoding="utf-8").splitlines():
-            line = raw.strip()
-            if not line or line.startswith("#") or "=" not in line:
-                continue
-            key, _, value = line.partition("=")
-            key = key.strip()
-            value = value.strip().strip('"').strip("'")
-            if key and key not in os.environ:
-                os.environ[key] = value
-        break
+from cloudlens.runtime_config import load_environment
 
-
-_load_project_env()
+load_environment(ROOT)
 
 # 导入并运行新版CLI
 from cloudlens.cli.main import cli

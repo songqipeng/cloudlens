@@ -258,7 +258,7 @@ async def _get_user_context(account_id: Optional[str], account_name: Optional[st
             account_config = ConfigManager().get_account(account_name)
             if account_config:
                 try:
-                    from web.backend.api_service import _update_dashboard_summary_cache
+                    from web.backend.services.dashboard_service import _update_dashboard_summary_cache
                     with ThreadPoolExecutor(max_workers=1) as executor:
                         future = executor.submit(
                             _update_dashboard_summary_cache, account_name, account_config, True
@@ -340,7 +340,7 @@ async def _get_user_context(account_id: Optional[str], account_name: Optional[st
     
     try:
         # 3. 获取详细成本分解数据（用于根因分析）
-        cost_breakdown = cache_manager.get(resource_type="cost_breakdown", account_name=account_name)
+        cost_breakdown = cache_manager.get(resource_type=datetime.now().strftime("cost_breakdown_net_%Y-%m"), account_name=account_name)
         if cost_breakdown and isinstance(cost_breakdown, dict):
             categories = cost_breakdown.get("categories", [])
             billing_cycle = cost_breakdown.get("billing_cycle", "")
@@ -365,8 +365,8 @@ async def _get_user_context(account_id: Optional[str], account_name: Optional[st
         current_month = now.strftime("%Y-%m")
         last_month = (now.replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
         
-        current_billing = cache_manager.get(resource_type=f"billing_overview_totals_{current_month}", account_name=account_name)
-        last_billing = cache_manager.get(resource_type=f"billing_overview_totals_{last_month}", account_name=account_name)
+        current_billing = cache_manager.get(resource_type=f"billing_net_v2_{current_month}", account_name=account_name)
+        last_billing = cache_manager.get(resource_type=f"billing_net_v2_{last_month}", account_name=account_name)
         
         if current_billing and last_billing:
             # 处理可能是列表的情况
@@ -542,7 +542,6 @@ async def chat(
             "usage": result["usage"],
             "model": result["model"]
         }
-        import json
         _get_db().execute(
             "INSERT INTO chat_messages (id, session_id, role, content, metadata, created_at) VALUES (%s, %s, %s, %s, %s, NOW())",
             (message_id, session_id, "assistant", result["message"], json.dumps(metadata))

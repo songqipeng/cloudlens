@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { Badge } from "@/components/ui/badge"
+import { type Month,attainment } from "@/components/savings/monthly"
+import { OpenTasks, Track, Tasks } from "@/components/savings/follow-up"
 import { DashboardLayout } from "@/components/layout/dashboard-layout"
 import {
   TrendingDown,
@@ -20,10 +22,11 @@ import { useAccount } from "@/contexts/account-context"
 import { useLocale } from "@/contexts/locale-context"
 import { apiGet } from "@/lib/api"
 import { SmartLoadingProgress } from "@/components/loading-progress"
+import { DiskReview } from "@/components/savings/disk-review"
 import { ContractPanel } from "@/components/savings/contract-panel"
 import type { SavingsOpportunitiesData, SavingsOpportunity } from "@/types/savings"
 
-type MainTab = "overview" | "contract"
+type MainTab = "disks" | "tasks" | "overview" | "contract"
 type CategoryKey = "framework" | "idle" | "weak" | "other"
 
 const TYPE_META: Record<
@@ -185,6 +188,7 @@ function OpportunityRow({
               {zh ? "建议动作" : "Recommendation"}
             </div>
             <p>{o.recommendation || o.action || "—"}</p>
+            <Track item={o} />
           </div>
           <div>
             <div className="text-[11px] text-muted-foreground mb-1">{zh ? "证据" : "Evidence"}</div>
@@ -430,6 +434,11 @@ function SubGroup({
 }
 
 export default function OptimizationPage() {
+  const { currentAccount } = useAccount()
+  return <AccountOptimization key={currentAccount} />
+}
+
+function AccountOptimization() {
   const { currentAccount, loading: accountLoading } = useAccount()
   const { t, locale } = useLocale()
   const [data, setData] = useState<SavingsOpportunitiesData | null>(null)
@@ -437,9 +446,40 @@ export default function OptimizationPage() {
   const [loadingProgress, setLoadingProgress] = useState("")
   const [fetchError, setFetchError] = useState<string | null>(null)
   const [mainTab, setMainTab] = useState<MainTab>("overview")
+  useEffect(() => {
+    const syncTab = () => setMainTab(window.location.hash === "#disks" ? "disks" : window.location.hash === "#tasks" ? "tasks" : window.location.hash === "#contract" ? "contract" : "overview")
+    syncTab()
+    window.addEventListener("hashchange", syncTab)
+    return () => window.removeEventListener("hashchange", syncTab)
+  }, [])
+
+  function selectTab(tab: MainTab) {
+    setMainTab(tab)
+    window.history.replaceState(window.history.state, "", "#" + tab)
+  }
+
+  const [source,setSource]=useState({instance:"",product:""})
+  useEffect(()=>{
+    const q=new URLSearchParams(window.location.search)
+    setSource({instance:q.get("instance")||"",product:q.get("product")||""})
+  },[])
   const [focusCategory, setFocusCategory] = useState<CategoryKey | "all">("all")
   const [expanded, setExpanded] = useState<string | null>(null)
   const [billingCycle, setBillingCycle] = useState<string>("")
+  const [actual,record]=useState<{month?:Month;open:number;done:number}>()
+  useEffect(()=>{
+    if(!currentAccount||mainTab!=="overview")return
+    let live=true
+    record(undefined)
+    apiGet("/optimization/tasks",{account:currentAccount},{skipDedupe:true}).then(r=>{
+      const month=r.monthly?.find((m:Month)=>m.month===(billingCycle||r.today?.slice(0,7)))
+      if(live&&Array.isArray(r.data)){
+        const done=r.data.filter((t:{executed?:string})=>!!t.executed).length
+        record({month,open:r.data.length-done,done})
+      }
+    }).catch(()=>{})
+    return ()=>{live=false}
+  },[currentAccount,mainTab,billingCycle])
   const [includeLegacy, setIncludeLegacy] = useState(true)
   const loadingStartTime = useRef<number | null>(null)
   const zh = locale === "zh"
@@ -501,6 +541,9 @@ export default function OptimizationPage() {
     return data.opportunities || data.suggestions || []
   }, [data])
 
+  const related=opportunities.filter(o=>source.instance
+    ? o.evidence?.instance_id===source.instance || o.resources?.some(r=>r.instance_id===source.instance)
+    : source.product && (o.evidence?.product_name===source.product || o.title.includes(source.product)))
   const grouped = useMemo(() => {
     const buckets: Record<CategoryKey, SavingsOpportunity[]> = {
       framework: [],
@@ -564,7 +607,9 @@ export default function OptimizationPage() {
   })
 
   return (
+    <OpenTasks.Provider value={() => selectTab("tasks")}>
     <DashboardLayout>
+
       <div className="p-6 md:p-8 max-w-[1400px] mx-auto space-y-5">
         {/* Header */}
         <div className="flex items-start justify-between gap-4 flex-wrap">
@@ -622,17 +667,19 @@ export default function OptimizationPage() {
         </div>
 
         {/* Tabs */}
-        <div className="flex gap-1 border-b border-border/60">
+        <div className="cl-tabs">
           {(
             [
               ["overview", zh ? "机会总览" : "Overview", <DollarSign key="i" className="w-3.5 h-3.5" />],
+              ["disks", zh ? "未挂载云盘" : "Unattached disks", <Server key="i" className="w-3.5 h-3.5" />],
+              ["tasks", zh ? "治理清单" : "Follow-up", <TrendingDown key="i" className="w-3.5 h-3.5" />],
               ["contract", zh ? "框架合同" : "Contracts", <FileText key="i" className="w-3.5 h-3.5" />],
             ] as [MainTab, string, ReactNode][]
           ).map(([key, label, icon]) => (
             <button
               key={key}
               type="button"
-              onClick={() => setMainTab(key)}
+              aria-pressed={mainTab===key} onClick={() => selectTab(key)}
               className={`inline-flex items-center gap-1.5 px-4 py-2.5 text-sm border-b-2 -mb-px transition ${
                 mainTab === key
                   ? "border-primary text-foreground font-medium"
@@ -651,6 +698,8 @@ export default function OptimizationPage() {
           </div>
         )}
 
+        {mainTab === "disks" && currentAccount && <DiskReview key={currentAccount} account={currentAccount}/> }
+        {mainTab === "tasks" && currentAccount && <Tasks key={currentAccount} account={currentAccount} />}
         {mainTab === "contract" && currentAccount && (
           <ContractPanel
             account={currentAccount}
@@ -661,12 +710,19 @@ export default function OptimizationPage() {
 
         {mainTab === "overview" && (
           <>
+            {(source.product || source.instance) && <section className="rounded-xl border p-4 space-y-3">
+              <strong>{zh?"关联降本建议":"Related opportunities"} · {source.instance||source.product}</strong>
+              {!loading && !fetchError && !related.length && <p className="text-sm">{zh?"未找到直接匹配的建议，请核对续费周期、规格和利用率。下方为账号全部机会。":"No direct match. Review renewals, sizing and usage. All account opportunities follow."}</p>}
+              {related.slice(0,5).map((o,i)=><div key={i} className="border-t pt-2 text-sm">
+                <p>{o.title} · {formatYen(o.annual_savings)}</p><p>{o.recommendation||o.action||o.description}</p><Track item={o}/>
+              </div>)}
+            </section>}
             {currentAccount && (
               <ContractPanel
                 account={currentAccount}
                 billingCycle={billingCycle || null}
                 compact
-                onOpenFull={() => setMainTab("contract")}
+                onOpenFull={() => selectTab("contract")}
                 onChanged={() => fetchData({ force: true })}
               />
             )}
@@ -683,8 +739,14 @@ export default function OptimizationPage() {
               />
             ) : (
               <>
-                {/* KPI — clickable as category focus */}
-                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <div className="cl-outcome cl-panel">
+                  <div><span>{actual?.month?.month} {zh?"确认净节省":"Confirmed net savings"}</span><b>{actual?.month?.net==null?"—":Number(actual.month.net).toLocaleString("zh-CN",{style:"currency",currency:"CNY"})}</b></div>
+                  <div><span>{zh?"月度目标达成率":"Monthly attainment"}</span><b>{actual?.month?attainment(actual.month):"—"}</b></div>
+                  <div><span>{zh?"全部任务 · 待执行 / 已执行":"All tasks · Open / Done"}</span><b>{actual?actual.open+" / "+actual.done:"—"}</b></div>
+                  <button onClick={()=>selectTab("tasks")}>{zh?"核对治理结果":"Check outcomes"} →</button>
+                </div>
+                <p className="text-sm text-muted-foreground">{zh?"以下为预计机会，尚未计为确认收益。选择类别可筛选建议。":"Potential savings only. Select a category to filter."}</p>
+                <div className="cl-opportunities">
                   {(
                     [
                       {
@@ -739,7 +801,7 @@ export default function OptimizationPage() {
                         onClick={() =>
                           setFocusCategory((prev) => (prev === kpi.key ? "all" : kpi.key))
                         }
-                        className={`text-left rounded-xl border px-4 py-3 transition ${
+                        aria-pressed={focusCategory===kpi.key} className={`text-left rounded-xl border px-4 py-3 transition ${
                           focusCategory === kpi.key
                             ? "border-primary bg-primary/5"
                             : "border-border/60 hover:bg-muted/30"
@@ -842,5 +904,6 @@ export default function OptimizationPage() {
         )}
       </div>
     </DashboardLayout>
+    </OpenTasks.Provider>
   )
 }

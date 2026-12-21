@@ -68,7 +68,7 @@ export function AccountSelector() {
                         </div>
                         {selectedAccount?.region && (
                             <div className="text-[11px] text-muted-foreground/90 truncate mt-0.5">
-                                {selectedAccount.region}
+                                {locale === 'zh' ? '配置地域' : 'Configured region'} · {selectedAccount.region}
                             </div>
                         )}
                         {!selectedAccount && currentAccount && loading && (
@@ -87,7 +87,7 @@ export function AccountSelector() {
                         className="fixed inset-0 z-40" 
                         onClick={() => setIsOpen(false)}
                     />
-                    <div className="absolute top-full left-0 mt-2 w-[360px] bg-background/95 backdrop-blur-xl border border-border/60 rounded-2xl shadow-2xl z-50 overflow-hidden">
+                    <div className="absolute top-full left-0 mt-2 w-full max-h-[max(160px,calc(100dvh-164px))] overflow-y-auto bg-background/95 backdrop-blur-xl border border-border/60 rounded-2xl shadow-2xl z-50 overflow-x-hidden">
                         <div className="p-4 border-b border-border/50 bg-gradient-to-r from-primary/8 via-cyan-500/8 to-primary/8">
                             <div className="flex items-center justify-between gap-3">
                                 <div className="min-w-0">
@@ -101,7 +101,7 @@ export function AccountSelector() {
                                         href={currentAccount ? `/a/${encodeURIComponent(currentAccount)}/settings/accounts` : "/settings/accounts"}
                                         onClick={() => setIsOpen(false)}
                                         className="p-2 rounded-xl hover:bg-muted/50 transition-colors text-muted-foreground hover:text-foreground"
-                                        title="账号管理"
+                                        title={locale==="zh"?"账号管理":"Manage accounts"}
                                     >
                                         <Settings className="w-4 h-4" />
                                     </Link>
@@ -111,7 +111,7 @@ export function AccountSelector() {
                                             refreshAccounts()
                                         }}
                                         className="p-2 rounded-xl hover:bg-muted/50 transition-colors text-muted-foreground hover:text-foreground"
-                                        title="刷新账号列表"
+                                        title={locale==="zh"?"刷新账号列表":"Refresh accounts"}
                                     >
                                         <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
                                     </button>
@@ -123,7 +123,7 @@ export function AccountSelector() {
                                     ref={inputRef}
                                     value={keyword}
                                     onChange={(e) => setKeyword(e.target.value)}
-                                    placeholder="搜索账号 / 区域 / AccessKey..."
+                                    placeholder={locale==="zh"?"搜索账号 / 区域 / AccessKey...":"Search account, region or key…"}
                                     className="w-full pl-9 pr-3 py-2.5 rounded-xl border border-border/60 bg-background/70 focus:outline-none focus:ring-2 focus:ring-primary/30 text-sm"
                                 />
                             </div>
@@ -132,24 +132,24 @@ export function AccountSelector() {
                         <div className="max-h-80 overflow-y-auto">
                             {accounts.length === 0 ? (
                                 <div className="p-6 text-center">
-                                    <div className="text-sm text-muted-foreground mb-3">暂无账号</div>
+                                    <div className="text-sm text-muted-foreground mb-3">{locale==="zh"?"暂无账号":"No accounts"}</div>
                                     <Link
                                         href="/settings/accounts"
                                         onClick={() => setIsOpen(false)}
                                         className="inline-flex items-center gap-2 px-4 py-2 text-sm bg-primary text-primary-foreground rounded-xl hover:bg-primary/90 transition-colors"
                                     >
                                         <Plus className="w-4 h-4" />
-                                        添加账号
+                                        {locale==="zh"?"添加账号":"Add account"}
                                     </Link>
                                 </div>
                             ) : filtered.length === 0 ? (
                                 <div className="p-6 text-center">
-                                    <div className="text-sm text-muted-foreground">未找到匹配账号</div>
+                                    <div className="text-sm text-muted-foreground">{locale==="zh"?"未找到匹配账号":"No matching accounts"}</div>
                                     <button
                                         onClick={() => setKeyword("")}
                                         className="mt-3 px-4 py-2 text-sm rounded-xl border border-border/60 hover:bg-muted/40 transition-colors"
                                     >
-                                        清空搜索
+                                        {locale==="zh"?"清空搜索":"Clear search"}
                                     </button>
                                 </div>
                             ) : (
@@ -160,7 +160,6 @@ export function AccountSelector() {
                                             <button
                                                 key={account.name}
                                                 onClick={() => {
-                                                    console.log('[AccountSelector] 切换账号:', account.name)
                                                     setCurrentAccount(account.name)
                                                     setIsOpen(false)
                                                     setKeyword("")
@@ -170,7 +169,10 @@ export function AccountSelector() {
                                                         const parts = pathname.split("/").filter(Boolean) // ["a", "{old}", ...]
                                                         if (parts.length >= 2 && parts[0] === "a") {
                                                             parts[1] = encoded
-                                                            router.push("/" + parts.join("/"))
+                                                            // 资源 ID 属于原账号。切换后返回新账号的资源列表。
+                                                            if (parts[2] === "resources") parts.splice(3)
+                                                            const tab = parts[2] === "optimization" ? window.location.hash : ""
+                                                            router.push("/" + parts.join("/") + tab)
                                                             return
                                                         }
                                                     }
@@ -204,7 +206,7 @@ export function AccountSelector() {
                                                 </div>
                                                 {active && (
                                                     <div className="flex items-center gap-2 flex-shrink-0">
-                                                        <span className="text-[11px] text-primary/90 font-medium">当前</span>
+                                                        <span className="text-[11px] text-primary/90 font-medium">{locale==="zh"?"当前":"Current"}</span>
                                                         <Check className="w-5 h-5 text-primary" />
                                                     </div>
                                                 )}
@@ -218,7 +220,7 @@ export function AccountSelector() {
                                             className="w-full px-3 py-2.5 rounded-xl hover:bg-muted/40 transition-colors flex items-center justify-center gap-2 text-sm text-primary border border-border/60"
                                         >
                                             <Plus className="w-4 h-4" />
-                                            添加 / 管理账号
+                                            {locale==="zh"?"添加 / 管理账号":"Manage accounts"}
                                         </Link>
                                     </div>
                                 </>

@@ -253,10 +253,12 @@ export default function AIOptimizerPage() {
             </CardHeader>
             <CardContent>
               <div className="text-3xl font-bold">
-                {prediction ? `¥${prediction.predicted_cost.toLocaleString()}` : "N/A"}
+                {prediction ? `¥${prediction.predicted_cost.toLocaleString()}` : "暂无预测"}
               </div>
               <div className="text-sm text-muted-foreground mt-1">
-                {prediction ? `日均: ¥${Math.round(prediction.avg_daily_cost).toLocaleString()}` : "数据不足"}
+                {prediction
+                  ? `日均: ¥${Math.round(prediction.avg_daily_cost).toLocaleString()}`
+                  : "需要至少一段账单后才能预测。可先到「省钱机会」看年化可省。"}
               </div>
             </CardContent>
           </Card>
@@ -273,7 +275,7 @@ export default function AIOptimizerPage() {
               <EmptyState
                 icon={<Sparkles className="w-16 h-16" />}
                 title="暂无优化建议"
-                description="系统正在分析您的成本数据，稍后将提供优化建议"
+                description="降配和使用率分析还没接入。请先到「省钱机会」查看年化可省，或到「安全」查看暴露项。"
               />
             ) : (
               <div className="space-y-4">

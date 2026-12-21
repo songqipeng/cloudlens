@@ -1,22 +1,23 @@
+# 将 prod 改为已配置的账号名，并按需启用。相对命令从项目根目录执行。
 # 定时任务配置示例
 schedules:
   # 每日全量资源分析
   - name: "每日全量资源分析"
-    command: "python main.py cru"
+    command: "./cl analyze idle --account prod"
     unit: "day_at"
     interval: "02:00"  # 每天凌晨2点执行
-    enabled: true
+    enabled: false
 
   # 每周费用分析
   - name: "每周费用报告"
-    command: "python main.py cost"
+    command: "./cl analyze cost --account prod"
     unit: "days"
     interval: 7
-    enabled: true
+    enabled: false
 
   # 每小时网络检查
   - name: "每小时网络资源检查"
-    command: "python main.py network"
+    command: "./cl analyze security --account prod"
     unit: "hours"
     interval: 1
     enabled: false
@@ -30,6 +31,6 @@ schedules:
 
   # 使用 cron 表达式（每周一凌晨3点执行）
   - name: "每周成本分析"
-    command: "python cli/main.py analyze cost --account prod"
+    command: "./cl analyze cost --account prod"
     cron: "0 3 * * 1"
     enabled: false

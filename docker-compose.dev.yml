@@ -56,6 +56,7 @@ services:
     image: cloudlens-backend-dev
     container_name: cloudlens-backend-dev
     environment:
+      CLOUDLENS_INTEGRATIONS: ${CLOUDLENS_INTEGRATIONS:-}
       CLOUDLENS_DATABASE__DB_TYPE: mysql
       CLOUDLENS_DATABASE__MYSQL_HOST: mysql
       CLOUDLENS_DATABASE__MYSQL_PORT: 3306

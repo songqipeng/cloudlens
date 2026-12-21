@@ -271,6 +271,7 @@ class JWTAuth:
                 logger.warning(f"用户不存在或已禁用: {username}")
                 return None
             
+            payload["role"] = user.get("role", "user")
             return payload
         except jwt.ExpiredSignatureError:
             logger.warning("Token 已过期")

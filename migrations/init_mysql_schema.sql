@@ -43,7 +43,7 @@ CREATE TABLE IF NOT EXISTS bill_items (
     list_price DECIMAL(15, 4) COMMENT '列表价格',
     list_price_unit VARCHAR(50) COMMENT '列表价格单位',
     invoice_discount DECIMAL(15, 4) COMMENT '发票折扣',
-    pretax_amount DECIMAL(15, 4) COMMENT '税前金额',
+    pretax_amount DECIMAL(23, 12) COMMENT '税前金额',
     
     -- 抵扣信息
     deducted_by_coupons DECIMAL(15, 4) COMMENT '优惠券抵扣',
@@ -82,7 +82,8 @@ CREATE TABLE IF NOT EXISTS bill_items (
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
     
     -- 唯一约束（防止重复插入）
-    UNIQUE KEY uk_bill_items (account_id, billing_cycle, instance_id, billing_date, billing_item),
+    line_no INT UNSIGNED NOT NULL DEFAULT 0,
+    UNIQUE KEY uk_bill_items (account_id, billing_cycle, instance_id, billing_date, billing_item, line_no),
     
     -- 索引
     INDEX idx_account_cycle (account_id, billing_cycle) COMMENT '账号和账期索引',

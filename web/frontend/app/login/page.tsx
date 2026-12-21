@@ -1,261 +1,155 @@
-"use client"
+"use client";
 
-import { useState, useEffect, useRef } from 'react'
-import { useRouter } from 'next/navigation'
-import { Eye, EyeOff, Loader2 } from 'lucide-react'
-import { useAuth } from '@/contexts/auth-context'
+import { useState } from "react";
+import { useRouter } from "next/navigation";
+import { Brand, ThemeSwitch } from "@/components/layout/identity";
+import { Eye, EyeOff } from "lucide-react";
+import { getCurrentUser } from "@/lib/auth";
+import { useAuth } from "@/contexts/auth-context";
+import { useLocale } from "@/contexts/locale-context";
 
 export default function LoginPage() {
-  const router = useRouter()
-  const { login } = useAuth()
-  const canvasRef = useRef<HTMLCanvasElement>(null)
-  const [username, setUsername] = useState('')
-  const [password, setPassword] = useState('')
-  const [showPassword, setShowPassword] = useState(false)
-  const [error, setError] = useState('')
-  const [loading, setLoading] = useState(false)
-  const [mounted, setMounted] = useState(false)
-
-  // 粒子动画
-  useEffect(() => {
-    setMounted(true)
-    const canvas = canvasRef.current
-    if (!canvas) return
-
-    const ctx = canvas.getContext('2d')
-    if (!ctx) return
-
-    let animationId: number
-    let particles: { x: number; y: number; speed: number; size: number }[] = []
-
-    const init = () => {
-      canvas.width = window.innerWidth
-      canvas.height = window.innerHeight
-      particles = []
-      for (let i = 0; i < 50; i++) {
-        particles.push({
-          x: Math.random() * canvas.width,
-          y: Math.random() * canvas.height,
-          speed: 0.5 + Math.random() * 2,
-          size: 1 + Math.random() * 2
-        })
-      }
-    }
-
-    const draw = () => {
-      ctx.clearRect(0, 0, canvas.width, canvas.height)
-      ctx.fillStyle = '#0ea5e9'
-      particles.forEach(p => {
-        ctx.beginPath()
-        ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2)
-        ctx.fill()
-        p.y -= p.speed
-        if (p.y < 0) p.y = canvas.height
-      })
-      animationId = requestAnimationFrame(draw)
-    }
-
-    init()
-    draw()
-
-    const handleResize = () => init()
-    window.addEventListener('resize', handleResize)
-
-    return () => {
-      window.removeEventListener('resize', handleResize)
-      cancelAnimationFrame(animationId)
-    }
-  }, [])
-
+  const router = useRouter();
+  const { login } = useAuth();
+  const { locale } = useLocale();
+  const copy =
+    locale === "zh"
+      ? {
+          user: "用户名",
+          password: "密码",
+          userPlaceholder: "请输入用户名",
+          submit: "登录",
+          loading: "登录中…",
+          required: "请填写用户名和密码",
+        }
+      : {
+          user: "Username",
+          password: "Password",
+          userPlaceholder: "Enter username",
+          submit: "Sign in",
+          loading: "Signing in…",
+          required: "Enter username and password",
+        };
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
   const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault()
-    setError('')
-    setLoading(true)
+    e.preventDefault();
+    setError("");
+    setLoading(true);
 
     if (!username.trim() || !password.trim()) {
-      setError('// ERROR: CREDENTIALS_REQUIRED')
-      setLoading(false)
-      return
+      setError(copy.required);
+      setLoading(false);
+      return;
     }
 
-    const success = login(username, password)
+    const success = login(username, password);
 
-    const redirectPath = typeof window !== 'undefined'
-      ? new URLSearchParams(window.location.search).get('redirect') || '/'
-      : '/'
-    const authed = await success
+    const redirectPath =
+      typeof window !== "undefined"
+        ? new URLSearchParams(window.location.search).get("redirect") || "/"
+        : "/";
+    const authed = await success;
 
     if (authed) {
-      router.push(redirectPath)
-      router.refresh()
+      router.push(
+        getCurrentUser()?.role === "admin" ? redirectPath : "/enterprise",
+      );
+      router.refresh();
     } else {
-      setError('// ERROR: AUTH_FAILED - INVALID_CREDENTIALS')
-      setLoading(false)
+      setError(
+        locale === "zh"
+          ? "用户名或密码不正确"
+          : "Incorrect username or password",
+      );
+      setLoading(false);
     }
-  }
+  };
 
+  const zh = locale === "zh";
   return (
-    <div 
-      className="min-h-screen bg-black flex items-center justify-center p-4 relative overflow-hidden"
-      style={{
-        backgroundImage: 'radial-gradient(circle at 2px 2px, rgba(255, 255, 255, 0.05) 1px, transparent 0)',
-        backgroundSize: '40px 40px'
-      }}
-    >
-      {/* 粒子背景 */}
-      <canvas 
-        ref={canvasRef} 
-        className="fixed inset-0 pointer-events-none opacity-40"
-        style={{ zIndex: 0 }}
-      />
-
-      {/* 扫描线效果 */}
-      <div 
-        className="fixed inset-0 pointer-events-none opacity-30"
-        style={{
-          background: 'linear-gradient(to bottom, transparent 50%, rgba(14, 165, 233, 0.03) 50%)',
-          backgroundSize: '100% 4px',
-          zIndex: 1
-        }}
-      />
-
-      {/* HUD 角标 */}
-      <div className="fixed top-6 left-6 font-mono text-xs text-cyan-500/60 tracking-widest z-10">
-        // SYS.AUTH_GATEWAY
-      </div>
-      <div className="fixed top-6 right-6 font-mono text-xs text-cyan-500/60 tracking-widest z-10">
-        PROTOCOL: SECURE_v2.1
-      </div>
-      <div className="fixed bottom-6 left-6 font-mono text-xs text-cyan-500/60 tracking-widest z-10">
-        {mounted && new Date().toLocaleTimeString('en-US', { hour12: false })}
-      </div>
-      <div className="fixed bottom-6 right-6 font-mono text-xs text-cyan-500/60 tracking-widest z-10">
-        CLOUDLENS_CORE
-      </div>
-
-      {/* 登录卡片 */}
-      <div className={`relative w-full max-w-md z-10 transition-all duration-1000 ${mounted ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-4'}`}>
-        {/* 卡片光晕 */}
-        <div className="absolute -inset-0.5 bg-gradient-to-r from-cyan-500/20 via-purple-500/20 to-cyan-500/20 rounded-lg blur-xl opacity-50" />
-        
-        <div className="relative bg-black/80 backdrop-blur-xl border border-white/10 rounded-lg overflow-hidden">
-          {/* 顶部装饰线 */}
-          <div className="h-px bg-gradient-to-r from-transparent via-cyan-500 to-transparent" />
-          
-          <div className="p-8 sm:p-10">
-            {/* 标题区域 */}
-            <div className="text-center mb-10">
-              <div className="font-mono text-xs text-cyan-500 tracking-[0.5em] mb-4 uppercase">
-                Intelligence Access Gateway
-              </div>
-              <h1 
-                className="text-4xl sm:text-5xl font-black tracking-tight mb-2"
-                style={{ 
-                  fontFamily: "'Orbitron', sans-serif",
-                  background: 'linear-gradient(to bottom, #fff, rgba(255,255,255,0.4))',
-                  WebkitBackgroundClip: 'text',
-                  WebkitTextFillColor: 'transparent'
-                }}
-              >
-                CLOUDLENS
-              </h1>
-              <div 
-                className="text-sm tracking-[0.3em] text-white/30"
-                style={{ fontFamily: "'Orbitron', sans-serif" }}
-              >
-                PRISM PROTOCOL
-              </div>
-              
-              {/* 装饰线 */}
-              <div className="w-px h-12 bg-gradient-to-b from-cyan-500 to-transparent mx-auto mt-6" />
-            </div>
-
-            {/* 登录表单 */}
-            <form onSubmit={handleSubmit} className="space-y-6">
-              {/* 用户名 */}
-              <div className="space-y-2">
-                <label className="font-mono text-xs text-cyan-500 tracking-widest uppercase">
-                  // USER_ID
-                </label>
-                <input
-                  type="text"
-                  value={username}
-                  onChange={(e) => setUsername(e.target.value)}
-                  placeholder="ENTER_USERNAME"
-                  className="w-full h-12 px-4 bg-white/5 border border-white/10 rounded text-white font-mono placeholder:text-white/20 focus:outline-none focus:border-cyan-500/50 focus:bg-white/10 transition-all"
-                  disabled={loading}
-                  autoComplete="username"
-                />
-              </div>
-
-              {/* 密码 */}
-              <div className="space-y-2">
-                <label className="font-mono text-xs text-cyan-500 tracking-widest uppercase">
-                  // ACCESS_KEY
-                </label>
-                <div className="relative">
-                  <input
-                    type={showPassword ? 'text' : 'password'}
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="••••••••••••"
-                    className="w-full h-12 px-4 pr-12 bg-white/5 border border-white/10 rounded text-white font-mono placeholder:text-white/20 focus:outline-none focus:border-cyan-500/50 focus:bg-white/10 transition-all"
-                    disabled={loading}
-                    autoComplete="current-password"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword(!showPassword)}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-white/30 hover:text-cyan-500 transition-colors"
-                    tabIndex={-1}
-                  >
-                    {showPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
-                  </button>
-                </div>
-              </div>
-
-              {/* 错误提示 */}
-              {error && (
-                <div className="p-3 border border-red-500/30 rounded bg-red-500/5">
-                  <p className="font-mono text-xs text-red-400">{error}</p>
-                </div>
-              )}
-
-              {/* 登录按钮 */}
-              <button
-                type="submit"
-                disabled={loading}
-                className="w-full h-12 bg-gradient-to-r from-cyan-600 to-cyan-500 hover:from-cyan-500 hover:to-cyan-400 text-black font-bold tracking-wider rounded transition-all duration-300 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2 shadow-lg shadow-cyan-500/20 hover:shadow-cyan-500/40"
-                style={{ fontFamily: "'Orbitron', sans-serif" }}
-              >
-                {loading ? (
-                  <>
-                    <Loader2 className="w-5 h-5 animate-spin" />
-                    AUTHENTICATING...
-                  </>
-                ) : (
-                  'INITIALIZE ACCESS'
-                )}
-              </button>
-            </form>
-
-            {/* 底部信息 */}
-            <div className="mt-8 pt-6 border-t border-white/5">
-              <p className="font-mono text-xs text-center text-white/20 tracking-widest">
-                &copy; 2026 CLOUDLENS // MIT LICENSE
-              </p>
-            </div>
-          </div>
-          
-          {/* 底部装饰线 */}
-          <div className="h-px bg-gradient-to-r from-transparent via-cyan-500/50 to-transparent" />
+    <main className="cl-login">
+      <div className="cl-cover">
+        <Brand />
+        <div>
+          <p className="text-sm tracking-widest text-blue-200 mb-5">
+            CLOUD FINOPS
+          </p>
+          <h1>{zh ? "云成本管理与决策" : "Cloud cost management"}</h1>
+          <p className="mt-5 text-blue-100">
+            {zh
+              ? "追踪资源成本，核对每笔付款，验证降本成效。"
+              : "Trace usage, reconcile payments and verify savings."}
+          </p>
         </div>
+        <svg viewBox="0 0 600 175" aria-hidden>
+          {Array.from({ length: 13 }, (_, i) => (
+            <path
+              key={i}
+              d={`M0 ${158 - i * 4} Q 140 ${10 + i * 14}, 270 ${86 + i * 6} T600 ${16 + i * 7}`}
+              fill="none"
+              stroke={i === 0 ? "#5eead4" : "#60a5fa"}
+              opacity={1 - i * 0.064}
+              strokeWidth={i === 0 ? 3 : 1.3}
+            />
+          ))}
+        </svg>
       </div>
-
-      {/* 加载Google字体 */}
-      <style jsx global>{`
-        @import url('https://fonts.googleapis.com/css2?family=Orbitron:wght@400;700;900&family=JetBrains+Mono:wght@300;500&display=swap');
-      `}</style>
-    </div>
-  )
+      <div className="absolute top-5 right-6">
+        <ThemeSwitch zh={zh} />
+      </div>
+      <form onSubmit={handleSubmit} className="space-y-5">
+        <h2 className="text-2xl font-semibold mb-8">
+          {zh ? "登录工作台" : "Sign in to CloudLens"}
+        </h2>
+        <label>
+          {copy.user}
+          <input
+            type="text"
+            autoComplete="username"
+            placeholder={copy.userPlaceholder}
+            disabled={loading}
+            value={username}
+            onChange={(e) => setUsername(e.target.value)}
+          />
+        </label>
+        <div className="relative">
+          <label>
+            {copy.password}
+            <input
+              type={showPassword ? "text" : "password"}
+              autoComplete="current-password"
+              placeholder="••••••••••••"
+              disabled={loading}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+            />
+          </label>
+          <button
+            type="button"
+            className="absolute right-4 bottom-3 text-muted-foreground"
+            aria-pressed={showPassword}
+            aria-label={zh ? "显示密码" : "Show password"}
+            onClick={() => setShowPassword(!showPassword)}
+          >
+            {showPassword ? <EyeOff size={19} /> : <Eye size={19} />}
+          </button>
+        </div>
+        {error && (
+          <p role="alert" className="text-destructive">
+            {error}
+          </p>
+        )}
+        <button
+          disabled={loading}
+          className="w-full py-3 bg-primary text-primary-foreground rounded-lg font-semibold"
+        >
+          {loading ? copy.loading : copy.submit}
+        </button>
+      </form>
+    </main>
+  );
 }

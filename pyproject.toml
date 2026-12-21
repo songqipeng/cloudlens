@@ -16,7 +16,7 @@ python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
 minversion = "7.0"
-addopts = "-ra -v --cov=cloudlens.core --cov=web/backend --cov-report=html:htmlcov --cov-report=term-missing --cov-fail-under=60 --durations=10"
+addopts = "--import-mode=importlib -ra -v --cov=cloudlens.core --cov=web/backend --cov-report=html:htmlcov --cov-report=term-missing --cov-fail-under=60 --durations=10"
 pythonpath = "."
 markers = [
     "unit: 单元测试",

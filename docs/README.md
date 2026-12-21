@@ -7,6 +7,8 @@
 ## 当前产品资料
 
 - [客户版产品手册](PRODUCT_MANUAL.md) 以示例账号演示成本归因、降本核验、合同复核、资金计划与月结，含桌面操作截图。
+- [2026 年 12 月回归走查](REGRESSION_2026-12-21.md) 记录复测方法、范围和发现。
+- [产品方向](PRODUCT_DIRECTION.md) 说明取舍，任务接续以[执行计划](DEVELOPMENT_PLAN.md)为准。
 
 ### 生成客户版手册
 
@@ -19,6 +21,10 @@ node scripts/print_customer_manual.cjs
 ```
 
 交付文件为 `output/pdf/CloudLens-Product-Manual.html` 和 `output/pdf/CloudLens-Product-Manual.pdf`。正文见 `PRODUCT_MANUAL.md`，配图和版式见 `manual/`。更新截图时使用隔离的示例数据，复核橙色标注的位置。
+
+### 生成内部资料合集
+
+运行 `python3 scripts/build_product_guide.py` 生成 `docs/CloudLens.html`。该合集同时包含内部回归记录和规划，涉及本地费用案例，仅供内部复核。生成件沿用仓库忽略规则。
 
 ## 📖 快速导航
 

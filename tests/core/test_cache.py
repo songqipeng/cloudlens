@@ -1,9 +1,33 @@
-"""现代缓存管理器单元测试（CacheManager - SQLite/MySQL）"""
+"""使用独立的内存数据库，避免 clear_all 清理开发环境缓存。"""
+import sqlite3
+from datetime import datetime
+
 import pytest
-import tempfile
-import os
-from pathlib import Path
+
 from cloudlens.core.cache import CacheManager
+
+
+@pytest.fixture(autouse=True)
+def isolated_cache(monkeypatch):
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.execute("""CREATE TABLE resource_cache (
+        cache_key TEXT PRIMARY KEY, resource_type TEXT, account_name TEXT,
+        region TEXT, data TEXT, created_at TEXT, expires_at TEXT
+    )""")
+
+    class Adapter:
+        def execute(self, sql, params=None):
+            sql = sql.split("ON DUPLICATE KEY")[0].replace("INSERT INTO", "INSERT OR REPLACE INTO")
+            values = [str(x) if isinstance(x, datetime) else x for x in (params or ())]
+            return conn.execute(sql.replace("%s", "?"), values)
+
+        def query_one(self, sql, params):
+            return self.execute(sql, params).fetchone()
+
+    monkeypatch.setattr(CacheManager, "_get_db", lambda self: Adapter())
+    yield
+    conn.close()
 
 
 class TestCacheManager:
@@ -12,7 +36,7 @@ class TestCacheManager:
     @pytest.fixture
     def cache_manager(self):
         """创建缓存管理器实例（使用SQLite）"""
-        return CacheManager(ttl_seconds=3600, db_type="sqlite")
+        return CacheManager(ttl_seconds=3600)
 
     def test_save_and_get_data(self, cache_manager):
         """测试: 保存和获取数据"""
@@ -152,7 +176,7 @@ class TestCacheExpiration:
         import time
         
         # 创建TTL为1秒的缓存管理器
-        cache_manager = CacheManager(ttl_seconds=1, db_type="sqlite")
+        cache_manager = CacheManager(ttl_seconds=1)
         
         # 保存数据
         cache_manager.set("ecs", "test_account", [{"id": "i-001"}])
@@ -169,7 +193,7 @@ class TestCacheExpiration:
     def test_cache_ttl_custom(self):
         """测试: 自定义TTL"""
         # 创建TTL为3600秒（1小时）的缓存管理器
-        cache_manager = CacheManager(ttl_seconds=3600, db_type="sqlite")
+        cache_manager = CacheManager(ttl_seconds=3600)
         
         # 保存数据
         cache_manager.set("ecs", "test_account", [{"id": "i-001"}])

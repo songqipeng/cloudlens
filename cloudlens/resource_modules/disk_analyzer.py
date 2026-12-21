@@ -116,10 +116,8 @@ class DiskAnalyzer(BaseResourceAnalyzer):
     ) -> Tuple[bool, List[str]]:
         """判断是否闲置（对于云盘，未挂载即视为闲置）"""
         # 这里的instance实际上是一个disk对象
-        status = instance.get("Status", "")
-        
-        # 只要是Available状态，就是未挂载，即闲置
-        if status == "Available":
+        from cloudlens.core.services.disk_review import attachment
+        if attachment(instance) == "detached":
             # 计算闲置时间
             creation_time_str = instance.get("CreationTime", "")
             detached_time_str = instance.get("DetachedTime", "")
@@ -146,7 +144,7 @@ class DiskAnalyzer(BaseResourceAnalyzer):
 
     def get_optimization_suggestions(self, instance: Dict, metrics: Dict) -> str:
         """获取优化建议"""
-        return "建议释放未挂载的云盘以节省成本，或创建快照后释放"
+        return "未挂载云盘需先核对用途、持久卷绑定及备份，不自动释放"
 
     def get_cost(self, region: str, instance_id: str) -> float:
         """获取成本（估算）"""

@@ -15,9 +15,9 @@ test.describe('认证流程回归', () => {
 
     await expect(page).toHaveURL(new RegExp(`/login\\?redirect=%2Fa%2F${ACCOUNT}`));
 
-    await page.getByPlaceholder('ENTER_USERNAME').fill(AUTH_USERNAME!);
+    await page.getByPlaceholder(/请输入用户名|Enter username/).fill(AUTH_USERNAME!);
     await page.getByPlaceholder('••••••••••••').fill(AUTH_PASSWORD!);
-    await page.getByRole('button', { name: 'INITIALIZE ACCESS' }).click();
+    await page.getByRole('button', { name: /登录|Sign in/ }).click();
 
     await expect.poll(
       async () => (await context.cookies()).some((cookie) => cookie.name === 'cloudlens_auth_token'),

@@ -1,6 +1,7 @@
 "use client"
 
 import { useState, useRef, useEffect } from 'react'
+import {useAccount} from "@/contexts/account-context"
 import { apiPost } from '@/lib/api'
 import { MessageCircle, X, Send, Loader2, Sparkles, ChevronDown, Zap, Trash2, Minimize2 } from 'lucide-react'
 
@@ -36,6 +37,7 @@ const AVAILABLE_MODELS: ModelConfig[] = [
 ]
 
 export function AIChatbot() {
+  const {currentAccount:scope}=useAccount()
   const [isOpen, setIsOpen] = useState(false)
   const [messages, setMessages] = useState<Message[]>([])
   const [input, setInput] = useState('')
@@ -46,6 +48,17 @@ export function AIChatbot() {
   const messagesEndRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
 
+  useEffect(()=>{
+    if(!isOpen)return
+    function escape(e:KeyboardEvent){
+      if(e.key==="Escape"){
+        if(showModelSelector)setShowModelSelector(false)
+        else setIsOpen(false)
+      }
+    }
+    window.addEventListener("keydown",escape)
+    return ()=>window.removeEventListener("keydown",escape)
+  },[isOpen,showModelSelector])
   // 滚动到底部
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
@@ -169,7 +182,7 @@ export function AIChatbot() {
 
   // 处理键盘事件
   const handleKeyPress = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
+    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault()
       handleSend()
     }
@@ -177,17 +190,15 @@ export function AIChatbot() {
 
   // 快速问题
   const quickQuestions = [
-    { icon: '📊', text: '为什么这个月成本提升了10%？', category: '成本分析' },
+    { icon: '📊', text: '本月资源成本较上月同期变化的主要原因是什么？', category: '成本分析' },
     { icon: '💤', text: '有哪些闲置资源可以优化？', category: '资源优化' },
-    { icon: '📈', text: '帮我分析一下最近的成本趋势', category: '趋势分析' },
+    { icon: '📈', text: '最近的扣款高峰是否由批量续订引起？', category: '趋势分析' },
     { icon: '🔮', text: '预测下个月的成本', category: '成本预测' }
   ]
 
   const handleQuickQuestion = (question: string) => {
     setInput(question)
-    setTimeout(() => {
-      handleSend()
-    }, 100)
+    inputRef.current?.focus()
   }
 
   // 清空对话
@@ -196,49 +207,19 @@ export function AIChatbot() {
     setSessionId(null)
   }
 
-  if (!isOpen) {
-    return (
-      <button
-        onClick={() => setIsOpen(true)}
-        className="fixed bottom-20 sm:bottom-8 right-4 sm:right-8 z-[100] group"
-        aria-label="打开AI助手"
-      >
-        <div className="relative">
-          {/* 光晕效果 */}
-          <div className="absolute inset-0 rounded-full bg-gradient-to-r from-blue-500 to-cyan-500 opacity-75 blur-xl group-hover:opacity-100 transition-opacity duration-300" />
-
-          {/* 主按钮 - 移动端稍小 */}
-          <div className="relative bg-gradient-to-br from-blue-600 via-blue-500 to-cyan-500 rounded-full p-3.5 sm:p-5 shadow-2xl transform transition-all duration-300 hover:scale-110 hover:rotate-12">
-            <Sparkles className="w-5 h-5 sm:w-7 sm:h-7 text-white" />
-          </div>
-
-          {/* 脉冲动画 */}
-          <div className="absolute inset-0 rounded-full bg-blue-500 animate-ping opacity-20" />
-        </div>
-
-        {/* 提示文字 - 仅桌面端显示 */}
-        <div className="hidden sm:block absolute right-full mr-4 top-1/2 -translate-y-1/2 opacity-0 group-hover:opacity-100 transition-opacity duration-300 pointer-events-none">
-          <div className="bg-gradient-to-r from-blue-600 to-cyan-600 text-white px-4 py-2 rounded-lg shadow-lg whitespace-nowrap text-sm font-medium">
-            CloudLens AI 助手
-            <div className="absolute left-full top-1/2 -translate-y-1/2 border-8 border-transparent border-l-blue-600" />
-          </div>
-        </div>
-      </button>
-    )
-  }
+  if (!isOpen) return <button className="cl-ai" onClick={()=>setIsOpen(true)} aria-label="打开AI助手"><Sparkles size={16}/>AI 助手</button>
 
   return (
     <div
-      className="fixed inset-4 sm:inset-auto sm:bottom-8 sm:right-8 z-[100] flex flex-col transition-all duration-300"
+      role="dialog" aria-label="CloudLens AI" className="cl-chat fixed top-16 right-5 z-[100] flex flex-col"
       style={{ maxWidth: '100%', maxHeight: '100%' }}
     >
-      {/* 移动端全屏容器，桌面端固定尺寸 */}
-      <div className="relative flex flex-col h-full sm:w-[480px] sm:h-[680px] rounded-2xl border border-white/10 bg-gradient-to-b from-slate-900/95 to-slate-950/95 backdrop-blur-xl shadow-2xl overflow-hidden">
+      <div className="relative flex flex-col w-[480px] h-[min(680px,calc(100dvh-5rem))] rounded-2xl border border-border bg-card shadow-2xl overflow-hidden">
         {/* 顶部渐变装饰 */}
         <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-blue-500 via-cyan-500 to-blue-500" />
 
         {/* 头部 */}
-        <div className="relative p-5 border-b border-white/10 bg-gradient-to-r from-blue-500/10 via-cyan-500/10 to-blue-500/10">
+        <div className="relative z-10 p-5 border-b border-border bg-gradient-to-r from-blue-500/10 via-cyan-500/10 to-blue-500/10">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-3">
               <div className="relative">
@@ -248,8 +229,8 @@ export function AIChatbot() {
                 </div>
               </div>
               <div>
-                <h3 className="font-bold text-white text-base">CloudLens AI</h3>
-                <p className="text-xs text-slate-400">智能云治理助手</p>
+                <h3 className="font-bold text-foreground text-base">CloudLens AI</h3>
+                <p className="text-xs text-muted-foreground">当前账号 · {scope||"—"}</p>
               </div>
             </div>
 
@@ -258,7 +239,7 @@ export function AIChatbot() {
               <div className="relative">
                 <button
                   onClick={() => setShowModelSelector(!showModelSelector)}
-                  className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 transition-all text-xs text-slate-300 hover:text-white"
+                  className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-muted hover:bg-accent border border-border transition-all text-xs text-foreground hover:text-primary"
                 >
                   <span>{AVAILABLE_MODELS.find(m => m.id === selectedModel)?.icon}</span>
                   <ChevronDown className={`w-3 h-3 transition-transform ${showModelSelector ? 'rotate-180' : ''}`} />
@@ -267,7 +248,7 @@ export function AIChatbot() {
                 {showModelSelector && (
                   <>
                     <div className="fixed inset-0 z-40" onClick={() => setShowModelSelector(false)} />
-                    <div className="absolute top-full right-0 mt-2 w-72 rounded-xl bg-slate-900/95 backdrop-blur-xl border border-white/10 shadow-2xl overflow-hidden z-50">
+                    <div className="absolute top-full right-0 mt-2 w-72 rounded-xl bg-card border border-border shadow-2xl overflow-hidden z-50">
                       {AVAILABLE_MODELS.map((model) => (
                         <button
                           key={model.id}
@@ -275,19 +256,19 @@ export function AIChatbot() {
                             setSelectedModel(model.id)
                             setShowModelSelector(false)
                           }}
-                          className={`w-full flex items-start gap-3 p-3 hover:bg-white/5 transition-all border-b border-white/5 last:border-0 ${
+                          className={`w-full flex items-start gap-3 p-3 hover:bg-muted transition-all border-b border-border last:border-0 ${
                             selectedModel === model.id ? 'bg-blue-500/10' : ''
                           }`}
                         >
                           <span className="text-2xl">{model.icon}</span>
                           <div className="flex-1 text-left">
                             <div className="flex items-center gap-2">
-                              <span className="font-medium text-white text-sm">{model.name}</span>
+                              <span className="font-medium text-foreground text-sm">{model.name}</span>
                               {selectedModel === model.id && (
                                 <span className="text-[10px] px-1.5 py-0.5 rounded bg-blue-500 text-white">使用中</span>
                               )}
                             </div>
-                            <p className="text-xs text-slate-400 mt-0.5">{model.description}</p>
+                            <p className="text-xs text-muted-foreground mt-0.5">{model.description}</p>
                           </div>
                         </button>
                       ))}
@@ -300,7 +281,7 @@ export function AIChatbot() {
               {messages.length > 0 && (
                 <button
                   onClick={handleClearChat}
-                  className="p-2 rounded-lg hover:bg-white/10 text-slate-400 hover:text-white transition-all"
+                  className="p-2 rounded-lg hover:bg-accent text-muted-foreground hover:text-primary transition-all"
                   aria-label="清空对话"
                   title="清空对话"
                 >
@@ -310,7 +291,7 @@ export function AIChatbot() {
 
               <button
                 onClick={() => setIsOpen(false)}
-                className="p-2 rounded-lg hover:bg-white/10 text-slate-400 hover:text-white transition-all"
+                className="p-2 rounded-lg hover:bg-accent text-muted-foreground hover:text-primary transition-all"
                 aria-label="最小化"
                 title="最小化"
               >
@@ -323,33 +304,24 @@ export function AIChatbot() {
         {/* 移除了设置面板 - API 配置已移到设置页面 */}
 
         {/* 消息列表 */}
-        <div className="flex-1 overflow-y-auto p-5 space-y-4">
+        <div className="flex-1 min-h-0 overflow-y-auto p-5 space-y-4">
           {messages.length === 0 ? (
-            <div className="text-center py-8">
-              <div className="relative inline-flex mb-6">
-                <div className="absolute inset-0 rounded-full bg-gradient-to-br from-blue-500 to-cyan-500 blur-xl opacity-50" />
-                <div className="relative w-20 h-20 rounded-full bg-gradient-to-br from-blue-600 to-cyan-600 flex items-center justify-center">
-                  <Sparkles className="w-10 h-10 text-white" />
-                </div>
-              </div>
-
-              <h4 className="text-lg font-bold text-white mb-2">CloudLens AI 智能助手</h4>
-              <p className="text-sm text-slate-400 mb-6 max-w-xs mx-auto">
-                我可以帮您分析云资源、优化成本、识别安全风险
-              </p>
-
+            <div className="text-center py-3">
+              <h4 className="text-lg font-semibold mb-2">从一个成本问题开始</h4>
+              <p className="text-sm text-muted-foreground mb-4">回答由所选模型生成，金额以已核对的账单和流水为准。</p>
+              {scope&&<a className="inline-block mb-5 text-primary text-sm" href={"/enterprise?view=ai&account="+encodeURIComponent(scope)}>在企业工作台查看本地决策依据 →</a>}
               <div className="space-y-2 max-w-md mx-auto">
-                <p className="text-xs text-slate-500 mb-3">✨ 试试问我：</p>
+                <p className="text-xs text-muted-foreground mb-3">选择问题填入，确认后发送</p>
                 {quickQuestions.map((q, i) => (
                   <button
                     key={i}
                     onClick={() => handleQuickQuestion(q.text)}
-                    className="group w-full flex items-start gap-3 p-3 bg-gradient-to-r from-white/5 to-white/0 hover:from-blue-500/20 hover:to-cyan-500/20 border border-white/10 hover:border-blue-500/30 rounded-xl transition-all duration-300 text-left"
+                    className="group w-full flex items-start gap-3 p-3 bg-background hover:bg-accent border border-border hover:border-blue-500/30 rounded-xl transition-all duration-300 text-left"
                   >
-                    <span className="text-xl flex-shrink-0 mt-0.5">{q.icon}</span>
+
                     <div className="flex-1 min-w-0">
-                      <span className="text-xs text-blue-400 font-medium">{q.category}</span>
-                      <p className="text-sm text-slate-300 group-hover:text-white transition-colors mt-0.5">
+                      <span className="text-xs text-primary font-medium">{q.category}</span>
+                      <p className="text-sm text-foreground group-hover:text-primary transition-colors mt-0.5">
                         {q.text}
                       </p>
                     </div>
@@ -368,7 +340,7 @@ export function AIChatbot() {
                     className={`max-w-[85%] rounded-2xl px-4 py-3 ${
                       msg.role === 'user'
                         ? 'bg-gradient-to-br from-blue-600 to-cyan-600 text-white shadow-lg shadow-blue-500/20'
-                        : 'bg-white/5 text-slate-200 border border-white/10'
+                        : 'bg-muted text-foreground border border-border'
                     }`}
                   >
                     <p className="text-sm whitespace-pre-wrap leading-relaxed">{msg.content}</p>
@@ -377,9 +349,9 @@ export function AIChatbot() {
               ))}
               {loading && (
                 <div className="flex justify-start">
-                  <div className="bg-white/5 border border-white/10 rounded-2xl px-4 py-3 flex items-center gap-2">
+                  <div className="bg-muted border border-border rounded-2xl px-4 py-3 flex items-center gap-2">
                     <Loader2 className="w-4 h-4 animate-spin text-blue-500" />
-                    <span className="text-sm text-slate-400">AI 正在思考...</span>
+                    <span className="text-sm text-muted-foreground">AI 正在思考...</span>
                   </div>
                 </div>
               )}
@@ -389,7 +361,7 @@ export function AIChatbot() {
         </div>
 
         {/* 输入区域 */}
-        <div className="p-5 border-t border-white/10 bg-slate-900/50">
+        <div className="p-5 border-t border-border bg-card">
           <div className="flex gap-3">
             <div className="flex-1 relative">
               <textarea
@@ -399,7 +371,7 @@ export function AIChatbot() {
                 onKeyPress={handleKeyPress}
                 placeholder="输入您的问题... (Enter 发送, Shift+Enter 换行)"
                 rows={1}
-                className="w-full px-4 py-3 bg-white/5 border border-white/10 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/50 focus:border-blue-500/50 transition-all text-white placeholder:text-slate-500 resize-none text-sm"
+                className="w-full px-4 py-3 bg-muted border border-border rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/50 focus:border-blue-500/50 transition-all text-foreground placeholder:text-muted-foreground resize-none text-sm"
                 style={{ minHeight: '48px', maxHeight: '120px' }}
                 disabled={loading}
               />
@@ -418,11 +390,11 @@ export function AIChatbot() {
             </button>
           </div>
 
-          <div className="flex items-center justify-between mt-3 text-xs text-slate-500">
+          <div className="flex items-center justify-between mt-3 text-xs text-muted-foreground">
             <span>当前模型: {AVAILABLE_MODELS.find(m => m.id === selectedModel)?.name}</span>
             <span className="flex items-center gap-1">
               <Zap className="w-3 h-3" />
-              由 AI 驱动
+              请核对原始账单
             </span>
           </div>
         </div>

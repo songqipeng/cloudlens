@@ -2,6 +2,7 @@
 AI优化建议API端点
 """
 
+from functools import lru_cache
 from fastapi import APIRouter, HTTPException, Query
 from typing import Optional, Dict, Any, List
 import logging
@@ -15,7 +16,11 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/ai-optimizer", tags=["ai-optimizer"])
 
 # 初始化AI优化器
-_ai_optimizer = AIOptimizer()
+
+@lru_cache(maxsize=1)
+def _get_ai_optimizer():
+    return AIOptimizer()
+
 
 
 # API端点
@@ -36,7 +41,7 @@ def get_optimization_suggestions(
             if account_config:
                 account_id = f"{account_config.access_key_id[:10]}-{account}"
         
-        suggestions = _ai_optimizer.generate_suggestions(account_id=account_id, limit=limit)
+        suggestions = _get_ai_optimizer().generate_suggestions(account_id=account_id, limit=limit)
         
         return {
             "success": True,
@@ -89,7 +94,7 @@ def predict_cost(
             if account_config:
                 account_id = f"{account_config.access_key_id[:10]}-{account}"
         
-        prediction = _ai_optimizer.predict_cost(account_id=account_id, days=days)
+        prediction = _get_ai_optimizer().predict_cost(account_id=account_id, days=days)
         
         if not prediction:
             return {
@@ -129,7 +134,7 @@ def analyze_resource(
             if account_config:
                 account_id = f"{account_config.access_key_id[:10]}-{account}"
         
-        analysis = _ai_optimizer.analyze_resource_usage(
+        analysis = _get_ai_optimizer().analyze_resource_usage(
             resource_id=resource_id,
             resource_type=resource_type,
             account_id=account_id

@@ -1,10 +1,22 @@
 "use client"
 
+import {attainment,type Month} from "@/components/savings/monthly"
+import { taskSummary } from "@/components/savings/follow-up"
 import { useEffect, useState, useRef } from "react"
 import Link from "next/link"
 import { SummaryCards } from "@/components/summary-cards"
-import { CostChart } from "@/components/cost-chart"
+import dynamic from "next/dynamic"
+
+
+import { Finance } from "@/components/savings/finance"
+import { ManagementCost,type Management } from "@/components/savings/management-cost"
+import { RenewalScenario } from "@/components/savings/renewal-scenario"
+import { UsageOutlook, type Outlook } from "@/components/savings/usage-outlook"
+import { RenewalWatch, type Watch } from "@/components/savings/renewal-watch"
+import { Renewals } from "@/components/savings/renewals"
+import { Utilization, type Fleet } from "@/components/savings/utilization"
 import { IdleTable } from "@/components/idle-table"
+import {ChevronRight,Wallet,Activity,ListChecks,TrendingDown} from "lucide-react"
 import { DashboardLayout } from "@/components/layout/dashboard-layout"
 import { Card, CardContent } from "@/components/ui/card"
 import { useAccount } from "@/contexts/account-context"
@@ -13,10 +25,20 @@ import { apiGet, apiPost, ApiError } from "@/lib/api"
 import { toastError, toastSuccess, toastInfo } from "@/components/ui/toast"
 import { SmartLoadingProgress, LoadingProgress } from "@/components/loading-progress"
 
+const CostChart=dynamic(()=>import("@/components/cost-chart").then(m=>m.CostChart))
+const ResourceReview=dynamic(()=>import("@/components/savings/resource-review").then(m=>m.ResourceReview))
+const SavingsLab=dynamic(()=>import("@/components/savings/savings-lab").then(m=>m.SavingsLab))
 export default function DashboardPage() {
+  const {currentAccount}=useAccount()
+  return <AccountDashboard key={currentAccount}/>
+}
+
+function AccountDashboard() {
   const [loading, setLoading] = useState(true)
   const [summary, setSummary] = useState<any>(null)
   const [chartData, setChartData] = useState<any>(null)
+  const [watch,setWatch] = useState<Watch|null>(null)
+  const [fleet,setFleet] = useState<Fleet|null>(null)
   const [idleData, setIdleData] = useState<any>([])
   const [error, setError] = useState<string | null>(null)
   const [errorStatus, setErrorStatus] = useState<number | null>(null)
@@ -35,6 +57,42 @@ export default function DashboardPage() {
   const { currentAccount } = useAccount()
 
   const { t } = useLocale()
+  const [view,setView]=useState(()=>{
+    if(typeof window==="undefined")return 0
+    const id=Number(new URLSearchParams(location.search).get("workspace"))
+    return [1,2,3].includes(id)?id:0
+  })
+  function changeView(i:number){
+    const url=new URL(location.href)
+    if(i)url.searchParams.set("workspace",String(i));else url.searchParams.delete("workspace")
+    window.history.replaceState(window.history.state,"",url)
+    setView(i)
+  }
+  const zh=useLocale().locale==="zh"
+  const [expanded,expand]=useState(false)
+  const [trendError,trendFailed]=useState(false)
+  useEffect(()=>{
+    if(!expanded||!currentAccount||chartData)return
+    let active=true
+    trendFailed(false)
+    apiGet("/dashboard/trend",{account:currentAccount,days:30}).then(r=>{
+      if(!active)return
+      const rows=r?.chart_data
+      if(Array.isArray(rows)&&rows.length)setChartData({dates:rows.map(x=>x.date),costs:rows.map(x=>Number(x.total_cost??x.cost))})
+      else if(rows?.dates?.length&&rows?.costs)setChartData(rows)
+      else trendFailed(true)
+    }).catch(()=>{if(active)trendFailed(true)})
+    return ()=>{active=false}
+  },[expanded,currentAccount,chartData])
+  const [verified,setVerified]=useState<any>(null)
+  useEffect(()=>{
+    let active=true
+    setVerified(null)
+    if(currentAccount) apiGet("/cost/overview",{account:currentAccount}).then(r=>{
+      if(active&&r?.data?.source==="verified")setVerified(r.data)
+    }).catch(()=>{if(active)setVerified(null)})
+    return ()=>{active=false}
+  },[currentAccount])
 
   // 轮询获取扫描进度
   async function pollScanProgress(account: string) {
@@ -104,6 +162,8 @@ export default function DashboardPage() {
 
             console.log(`[Dashboard] ✅ 设置 Idle 数据: ${idleArray.length} 条`)
             setIdleData(idleArray)
+            setFleet(idleD?.fleet ?? null)
+            setWatch(idleD?.watch ?? null)
 
             // 重新获取摘要数据
             const sumData = await apiGet("/dashboard/summary", { account: currentAccount }, apiOptions)
@@ -296,6 +356,8 @@ pip install -r requirements.txt
       setSummary(null)
       setChartData(null)
       setIdleData([])
+      setFleet(null)
+      setWatch(null)
       setLoadingMessage(t.dashboard.loading || "正在加载仪表盘数据...")
 
       console.log("[Dashboard] 当前账号:", currentAccount)
@@ -317,10 +379,7 @@ pip install -r requirements.txt
           setSummary((prev: any) => ({
             ...(prev || {}),
             total_cost: actualData.total_cost ?? prev?.total_cost ?? 0,
-            cost_trend: actualData.cost_trend ?? prev?.cost_trend ?? "N/A",
-            trend_pct: actualData.trend_pct ?? prev?.trend_pct ?? 0,
             idle_count: actualData.idle_count ?? prev?.idle_count ?? 0,
-            savings_potential: actualData.savings_potential ?? prev?.savings_potential ?? 0,
             loading: actualData.loading ?? false
           }))
         } else {
@@ -360,10 +419,7 @@ pip install -r requirements.txt
                 setSummary((prev: any) => ({
                   ...(prev || {}),
                   total_cost: refreshedSummary.total_cost ?? prev?.total_cost ?? 0,
-                  cost_trend: refreshedSummary.cost_trend ?? prev?.cost_trend ?? "N/A",
-                  trend_pct: refreshedSummary.trend_pct ?? prev?.trend_pct ?? 0,
                   idle_count: refreshedSummary.idle_count ?? prev?.idle_count ?? 0,
-                  savings_potential: refreshedSummary.savings_potential ?? prev?.savings_potential ?? 0,
                   loading: false
                 }))
                 setLoading(false)
@@ -380,10 +436,7 @@ pip install -r requirements.txt
                 setSummary((prev: any) => ({
                   ...(prev || {}),
                   total_cost: refreshedSummary.total_cost ?? prev?.total_cost ?? 0,
-                  cost_trend: refreshedSummary.cost_trend ?? prev?.cost_trend ?? "N/A",
-                  trend_pct: refreshedSummary.trend_pct ?? prev?.trend_pct ?? 0,
                   idle_count: refreshedSummary.idle_count ?? prev?.idle_count ?? 0,
-                  savings_potential: refreshedSummary.savings_potential ?? prev?.savings_potential ?? 0,
                   loading: false
                 }))
                 setLoading(false)
@@ -423,6 +476,8 @@ pip install -r requirements.txt
 
           console.log(`[Dashboard] ✅ 设置 Idle 数据: ${idleArray.length} 条`)
           setIdleData(idleArray)
+          setFleet(idleD?.fleet ?? null)
+          setWatch(idleD?.watch ?? null)
 
           // 使用 idle 数据更新 summary（无论 summary 是否存在）
           console.log(`[Dashboard] 📊 更新 summary.idle_count: ${idleArray.length}`)
@@ -437,13 +492,15 @@ pip install -r requirements.txt
         } catch (e) {
           console.error("[Dashboard] ❌ 获取 Idle 数据失败:", e)
           setIdleData([])
+          setFleet(null)
+          setWatch(null)
         }
 
         // 并行获取其他数据来补充 summary（无论 summary 是否存在或是否在加载中）
         console.log("[Dashboard] ⏳ 从其他API补充 summary 数据...")
 
         // 并行获取所有补充数据
-        const [securityData, ecsRes, rdsRes, redisRes, optimizationData] = await Promise.allSettled([
+        const [securityData, ecsRes, rdsRes, redisRes, optimizationData, costOverviewData] = await Promise.allSettled([
           apiGet("/security/overview", { account: currentAccount }, { timeout: 30000, retries: 1 }),
           apiGet("/resources", { type: "ecs", account: currentAccount }, { timeout: 20000, retries: 1 }),
           apiGet("/resources", { type: "rds", account: currentAccount }, { timeout: 20000, retries: 1 }),
@@ -453,6 +510,7 @@ pip install -r requirements.txt
             { account: currentAccount, include_legacy: true },
             { timeout: 60000, retries: 1 }
           ),
+          apiGet("/cost/overview", { account: currentAccount }, { timeout: 20000, retries: 1 }),
         ])
 
         // 处理安全概览数据（包含标签覆盖率和告警数量）
@@ -542,54 +600,18 @@ pip install -r requirements.txt
           console.warn(`[Dashboard] ⚠️ 省钱机会API调用失败: ${optimizationData.status}`)
         }
 
-        setLoadingMessage(t.dashboard.loadingTrend || "正在加载成本趋势...")
-        try {
-          const trendD = await apiGet("/dashboard/trend", { account: currentAccount, days: 30 }, apiOptions)
-          console.log("[Dashboard] Trend 数据:", trendD)
-
-          // 处理新的数据格式：chart_data 可能是数组格式 [{date, total_cost, ...}] 或旧格式 {dates, costs}
-          if (trendD?.chart_data) {
-            if (Array.isArray(trendD.chart_data) && trendD.chart_data.length > 0) {
-              // 新格式：转换为旧格式以兼容 CostChart 组件
-              const dates = trendD.chart_data.map((item: any) => item.date || '')
-              const costs = trendD.chart_data.map((item: any) => Number(item.total_cost) || Number(item.cost) || 0)
-              const convertedData = { dates, costs }
-              console.log("[Dashboard] ✅ 转换后的图表数据:", convertedData)
-              setChartData(convertedData)
-            } else if (trendD.chart_data.dates && trendD.chart_data.costs) {
-              // 旧格式：直接使用
-              console.log("[Dashboard] ✅ 使用旧格式数据")
-              setChartData(trendD.chart_data)
-            } else {
-              console.warn("[Dashboard] ⚠️  Trend 数据格式异常:", trendD.chart_data)
-              setChartData(null)
-            }
-          } else {
-            console.warn("[Dashboard] ⚠️  没有 chart_data 字段")
-            setChartData(null)
+        if (costOverviewData.status === "fulfilled" && costOverviewData.value) {
+          const overview = costOverviewData.value?.data || costOverviewData.value
+          const mom = Number(overview?.mom)
+          const comparedDays = Number(overview?.comparable_days)
+          if (overview?.mom!=null && Number.isFinite(mom)) {
+            setSummary((prev: any) => ({
+              ...(prev || {}),
+              trend_pct: mom,
+              cost_trend: mom > 1 ? "上升" : mom < -1 ? "下降" : "平稳",
+              compared_days: Number.isFinite(comparedDays) ? comparedDays : undefined,
+            }))
           }
-
-          // 如果 summary 还在加载中或数据为0，使用 trend 数据中的 summary 字段
-          if (trendD?.summary) {
-            const currentSummary = summary || {}
-            const shouldUpdate = currentSummary.loading === true || !summary || (currentSummary.total_cost === 0 && trendD.summary.total_cost > 0)
-
-            if (shouldUpdate) {
-              console.log("[Dashboard] ✅ 使用 Trend 数据更新趋势和百分比数据:", trendD.summary)
-              const trendSummary = trendD.summary
-              // 仅合并趋势和百分比数据，不要覆盖总成本，因为 Summary API 的成本通常更准确
-              setSummary((prev: any) => ({
-                ...(prev || {}),
-                // total_cost: prev?.total_cost || trendSummary.total_cost || 0, // 移除此处的覆盖逻辑
-                cost_trend: trendSummary.trend || prev?.cost_trend || "N/A",
-                trend_pct: trendSummary.trend_pct || prev?.trend_pct || 0,
-                loading: false,
-              }))
-            }
-          }
-        } catch (e) {
-          console.error("[Dashboard] ❌ Failed to fetch trend data:", e)
-          setChartData(null)
         }
 
         setLoadingMessage("")
@@ -666,6 +688,7 @@ pip install -r requirements.txt
     return (
       <DashboardLayout>
         <div className="p-6 md:p-8 max-w-[1600px] mx-auto">
+          {verified && <VerifiedCards view={view} key={currentAccount} fleet={scanning?null:fleet} report={verified} account={currentAccount}/>}
           <SmartLoadingProgress
             message={loadingMessage || t.dashboard.loading || "正在加载仪表盘数据..."}
             subMessage={t.dashboard.loadingDesc || "正在从云端获取最新数据，请稍候..."}
@@ -734,10 +757,13 @@ pip install -r requirements.txt
 
   return (
     <DashboardLayout>
-      <div className="p-4 sm:p-6 md:p-8 max-w-[1600px] mx-auto space-y-4 sm:space-y-6 animate-fade-in">
-        {/* Header - 移动端优化 */}
-        <div className="flex items-center justify-between gap-3 mb-4 sm:mb-6">
-          <h1 className="text-xl sm:text-2xl md:text-3xl font-bold tracking-tight text-foreground">{t.dashboard.title}</h1>
+      <div className="cl-dashboard p-6">
+        {/* Header */}
+        <div className="cl-hero">
+          <h1 className="text-xl sm:text-2xl md:text-3xl font-bold tracking-tight text-foreground">{zh?"管理驾驶舱":t.dashboard.title}</h1>
+          <div className="cl-tabs" role="group" aria-label={zh?"工作视角":"Workspace"}>
+          {(zh?["资源成本与降本","技术管理","运维巡检","账单与付款安排"]:["Cost & savings","Engineering","Operations","Billing & payments"]).map((label,i)=>
+          <button key={i} aria-pressed={view===i} onClick={()=>changeView(i)}>{label}</button>)}</div>
           <button
             onClick={handleScan}
             disabled={scanning}
@@ -768,8 +794,9 @@ pip install -r requirements.txt
           </button>
         </div>
 
-        {/* Summary Cards */}
+        {verified && <VerifiedCards view={view} key={currentAccount} fleet={scanning?null:fleet} report={verified} account={currentAccount}/>}
         <SummaryCards
+          hideCost={!!verified}
           totalCost={summary?.total_cost ?? 0}
           idleCount={summary?.idle_count ?? 0}
           trend={summary?.cost_trend ?? "N/A"}
@@ -779,31 +806,46 @@ pip install -r requirements.txt
           alertCount={summary?.alert_count ?? 0}
           tagCoverage={summary?.tag_coverage ?? 0}
           savingsPotential={summary?.savings_potential ?? 0}
+          securityHref={currentAccount ? `/a/${encodeURIComponent(currentAccount)}/security` : "/security"}
+          comparedDays={summary?.compared_days}
         />
 
-        {/* 成本趋势图表区域 - 按照设计文档 */}
-        {chartData && (
+        {(view===2 || !verified) && <>
+        {!scanning && watch && !fleet?.renewals?.length && <RenewalWatch watch={watch}/>}
+        {fleet && !scanning && <Renewals key={fleet.checked} fleet={fleet} watch={watch}/>}
+        {fleet && !scanning && <Utilization fleet={fleet}/>}
+
+        </>}
+        {(view===1 || !verified) && <details open={expanded} onToggle={e=>expand(e.currentTarget.open)} className="cl-panel p-4"><summary className="text-sm font-medium">{zh?"每日入账趋势与统计":"Daily bill trend"}</summary>
+        {expanded&&!chartData&&<p role="status">{trendError?(zh?"暂无趋势数据":"No trend available"):(zh?"正在加载…":"Loading…")}</p>}
+        {expanded&&chartData && (
           <div className="w-full space-y-4">
             {/* 成本趋势统计摘要卡片 */}
             {(() => {
               // 从chartData计算统计信息
-              const costs = chartData.costs || []
-              const dates = chartData.dates || []
-              if (costs.length === 0) return null
+              const rawCosts = chartData.costs || []
+              if (rawCosts.length === 0) return null
 
-              const totalCost = costs.reduce((sum: number, cost: number) => sum + cost, 0)
-              const avgDailyCost = costs.length > 0 ? totalCost / costs.length : 0
-              const maxDailyCost = Math.max(...costs)
-              const minDailyCost = Math.min(...costs)
+              const spends = rawCosts.map((cost: number) => Math.max(0, Number(cost) || 0))
+              const netTotal = rawCosts.reduce((sum: number, cost: number) => sum + (Number(cost) || 0), 0)
+              const refundTotal = rawCosts.reduce((sum: number, cost: number) => {
+                const value = Number(cost) || 0
+                return sum + (value < 0 ? value : 0)
+              }, 0)
+              const avgDailyCost = rawCosts.length > 0 ? netTotal / rawCosts.length : 0
+              const maxDailyCost = Math.max(...spends)
+              const positiveSpends = spends.filter((cost: number) => cost > 0)
+              const minDailyCost = positiveSpends.length > 0 ? Math.min(...positiveSpends) : 0
 
-              // 计算趋势（对比前一个周期）
+              // 近 30 日前后半段只比支出，不和卡片上的「较上月」混用
               let trendPct = 0
               let trend = "平稳"
-              if (costs.length >= 2) {
-                const firstHalf = costs.slice(0, Math.floor(costs.length / 2))
-                const secondHalf = costs.slice(Math.floor(costs.length / 2))
-                const firstAvg = firstHalf.reduce((sum: number, cost: number) => sum + cost, 0) / firstHalf.length
-                const secondAvg = secondHalf.reduce((sum: number, cost: number) => sum + cost, 0) / secondHalf.length
+              if (spends.length >= 2) {
+                const midpoint = Math.floor(spends.length / 2)
+                const firstHalf = spends.slice(0, midpoint)
+                const secondHalf = spends.slice(midpoint)
+                const firstAvg = firstHalf.reduce((sum: number, cost: number) => sum + cost, 0) / (firstHalf.length || 1)
+                const secondAvg = secondHalf.reduce((sum: number, cost: number) => sum + cost, 0) / (secondHalf.length || 1)
                 if (firstAvg > 0) {
                   trendPct = ((secondAvg - firstAvg) / firstAvg) * 100
                   trend = trendPct > 0 ? "上升" : trendPct < 0 ? "下降" : "平稳"
@@ -815,17 +857,17 @@ pip install -r requirements.txt
                   <Card className="glass border border-border/50 shadow-xl">
                     <CardContent className="p-3 sm:pt-6 sm:p-6">
                       <div className="text-xs sm:text-sm text-muted-foreground mb-1 sm:mb-2">
-                        {t.dashboard.totalCost || "总成本"}
+                        {t.dashboard.netTotal}
                       </div>
                       <div className="text-lg sm:text-2xl font-bold">
-                        ¥{totalCost.toLocaleString('zh-CN', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
+                        ¥{netTotal.toLocaleString('zh-CN', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
                       </div>
                     </CardContent>
                   </Card>
                   <Card className="glass border border-border/50 shadow-xl">
                     <CardContent className="p-3 sm:pt-6 sm:p-6">
                       <div className="text-xs sm:text-sm text-muted-foreground mb-1 sm:mb-2">
-                        {t.dashboard.avgDailyCost || "日均成本"}
+                        {t.dashboard.avgNet}
                       </div>
                       <div className="text-lg sm:text-2xl font-bold">
                         ¥{avgDailyCost.toLocaleString('zh-CN', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
@@ -845,17 +887,17 @@ pip install -r requirements.txt
                   <Card className="glass border border-border/50 shadow-xl">
                     <CardContent className="p-3 sm:pt-6 sm:p-6">
                       <div className="text-xs sm:text-sm text-muted-foreground mb-1 sm:mb-2">
-                        {t.dashboard.minDailyCost || "最低日成本"}
+                        {refundTotal < 0 ? t.dashboard.refundTotal : t.dashboard.minDailySpend}
                       </div>
                       <div className="text-lg sm:text-2xl font-bold">
-                        ¥{minDailyCost.toLocaleString('zh-CN', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
+                        ¥{(refundTotal < 0 ? refundTotal : minDailyCost).toLocaleString('zh-CN', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
                       </div>
                     </CardContent>
                   </Card>
                   <Card className="glass border border-border/50 shadow-xl col-span-2 sm:col-span-1">
                     <CardContent className="p-3 sm:pt-6 sm:p-6">
                       <div className="text-xs sm:text-sm text-muted-foreground mb-1 sm:mb-2">
-                        {t.dashboard.trend || "趋势"}
+                        {t.dashboard.halfWindowTrend}
                       </div>
                       <div className={`text-lg sm:text-2xl font-bold flex items-center gap-1 sm:gap-2 ${trend === "上升" ? "text-red-500" : trend === "下降" ? "text-green-500" : "text-muted-foreground"
                         }`}>
@@ -876,13 +918,13 @@ pip install -r requirements.txt
           </div>
         )}
 
-        {/* 闲置资源表格 - 扫描时显示进度条 */}
+        </details>}
         <div className="w-full">
-          <IdleTable
+          {(!fleet || scanning) && <IdleTable
             data={idleData}
             scanning={scanning}
             scanProgress={scanProgress}
-          />
+          />}
         </div>
       </div>
     </DashboardLayout>
@@ -895,3 +937,53 @@ pip install -r requirements.txt
 
 
 
+
+function VerifiedCards({report,account,fleet,view}:{view:number;fleet:Fleet|null;report:{management?:Management|null;outlook?:Outlook|null;current_month:number|null;yesterday:number|null;forecast:number|null;mom:number|null;through:string};account:string}) {
+  const zh=useLocale().locale==="zh"
+  const root="/a/"+encodeURIComponent(account)
+  const finance=view===3
+  if(view===2)return null
+  return <section className="space-y-4">
+    {report.management?<ManagementCost data={report.management} root={root} zh={zh} finance={finance} forecast={report.forecast}/>:
+      <p>{zh?"本月账单尚未连续核对，暂不汇总。":"Waiting for complete month-to-date bills."}</p>}
+    {view===1?<><ResourceReview account={account} zh={zh} through={report.management?.through}/>
+    <SavingsLab key={"lab-"+account} account={account} zh={zh}/>
+    <UsageOutlook data={report.outlook} root={root} zh={zh}/></>:
+    <Finance account={account} finance={finance} zh={zh} actions={<Governance key={account} account={account} zh={zh} month={report.through.slice(0,7)}/>}/>}
+    {finance && fleet && report.outlook && report.forecast!=null &&
+      <RenewalScenario key={account+fleet.checked+report.through} fleet={fleet} yesterday={report.through} base={report.forecast} zh={zh}/>}
+  </section>
+}
+
+function Governance({account,zh,month}:{account:string;zh:boolean;month:string}){
+  const [budget,setBudget]=useState<{risk:number;active:number;unknown:number}>()
+  const [alerts,setAlerts]=useState<number>()
+  const [monthly,setMonthly]=useState<Month>()
+  const [tasks,setTasks]=useState<Parameters<typeof taskSummary>[0]>()
+  useEffect(()=>{
+    let active=true
+    apiGet("/dashboard/budget-risk",{account}).then(r=>{if(active)setBudget(r)}).catch(()=>{})
+    apiGet("/v1/anomaly/list",{account,limit:200}).then(r=>{
+      if(active)setAlerts(r.data.filter((a:{review?:{state:string}})=>a.review?.state!=="resolved").length)
+    }).catch(()=>{})
+    apiGet("/optimization/tasks",{account}).then(r=>{if(active&&Array.isArray(r.data)){setTasks(r.data);setMonthly(r.monthly?.find((m:Month)=>m.month===month))}}).catch(()=>{})
+    return ()=>{active=false}
+  },[account,month])
+  const {done}=taskSummary(tasks||[])
+  const metrics=[
+    [zh?"风险预算 / 生效中":"At risk / Active",budget?.active?budget.risk+" / "+budget.active+(budget.unknown?" · "+budget.unknown+(zh?" 待核验":" pending"):""):budget?(zh?"暂无生效预算":"No active budget"):"—","budgets"],
+    [zh?"近期未解决异常":"Recent unresolved alerts",alerts?.toString()??"—","cost"],
+    [zh?"降本已执行 / 总数":"Executed / Total",tasks?done.length+" / "+tasks.length:"—","optimization#tasks"],
+    [zh?"本月确认净节省 / 目标达成率":"MTD confirmed / goal progress",monthly?.net!=null?Number(monthly.net).toLocaleString("zh-CN",{style:"currency",currency:"CNY"})+" / "+attainment(monthly):"—","optimization#tasks"]
+  ]
+  const icons=[Wallet,Activity,ListChecks,TrendingDown]
+  return <section className="cl-panel cl-actions">
+    <h2>{zh?"预算与治理":"Budget and governance"}</h2>
+    {metrics.map(([label,value,path],i)=>{
+      const Icon=icons[i]
+      return <Link key={label} href={"/a/"+encodeURIComponent(account)+"/"+path}>
+      <Icon size={34}/><div><span className="text-muted-foreground">{label}</span>
+      <b>{value}</b></div><ChevronRight size={15}/></Link>
+    })}
+  </section>
+}

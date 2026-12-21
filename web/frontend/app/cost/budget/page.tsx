@@ -9,7 +9,7 @@ export default function BudgetRedirect() {
   useEffect(() => {
     const account = localStorage.getItem("currentAccount")
     if (account) {
-      router.replace(`/a/${encodeURIComponent(account)}/cost/budget`)
+      router.replace(`/a/${encodeURIComponent(account)}/budgets`)
     } else {
       router.replace("/settings/accounts")
     }

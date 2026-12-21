@@ -648,16 +648,16 @@ function OverviewTab({ quarterly, yearly, products, regions, subscription, sugge
               return (
                 <div
                   key={idx}
-                  className={`p-4 rounded-lg border ${theme.border} bg-[rgba(15,15,20,0.6)] backdrop-blur-[10px] hover:bg-[rgba(15,15,20,0.8)] transition-colors`}
+                  className={`p-4 rounded-lg border ${theme.border} bg-card hover:bg-muted transition-colors`}
                 >
                   <div className="flex items-start gap-3">
                     <span className={`text-xs px-2.5 py-1 rounded-full ${theme.labelBg} ${theme.labelText} font-semibold border ${theme.border} shrink-0`}>
                       {insight.category}
                     </span>
                     <div className="flex-1 min-w-0">
-                      <p className="font-semibold text-white text-[15px] leading-tight mb-2">{insight.title}</p>
-                      <p className="text-sm text-gray-300 leading-relaxed mb-2">{insight.description}</p>
-                      <p className="text-sm text-gray-400 flex items-start gap-1.5">
+                      <p className="font-semibold text-foreground text-[15px] leading-tight mb-2">{insight.title}</p>
+                      <p className="text-sm text-muted-foreground leading-relaxed mb-2">{insight.description}</p>
+                      <p className="text-sm text-muted-foreground flex items-start gap-1.5">
                         <span className={theme.accent}>💡</span>
                         <span>{insight.recommendation}</span>
                       </p>

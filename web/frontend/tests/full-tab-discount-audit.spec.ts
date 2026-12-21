@@ -30,7 +30,7 @@ const NAV_PAGES: Array<{ name: string; path: string; expectText: RegExp }> = [
   { name: "折扣分析", path: "/discounts", expectText: /折扣分析|高级折扣|暂无折扣数据/ },
   { name: "虚拟标签", path: "/virtual-tags", expectText: /虚拟标签|新建标签/ },
   { name: "安全", path: "/security", expectText: /安全合规|安全评分/ },
-  { name: "优化", path: "/optimization", expectText: /优化建议|节省潜力/ },
+  { name: "优化", path: "/optimization", expectText: /省钱机会|优化建议|节省潜力/ },
   { name: "报告", path: "/reports", expectText: /报告生成|选择报告类型/ },
   { name: "设置", path: "/settings", expectText: /设置|闲置检测|通知配置/ },
 ]
@@ -318,7 +318,7 @@ async function clickVisibleButton(page: Page, name: string): Promise<boolean> {
     const first = loc.first()
     if ((await first.count().catch(() => 0)) === 0) continue
     if (!(await first.isVisible().catch(() => false))) continue
-    await first.click({ timeout: 3000, force: true }).catch(() => undefined)
+    await first.click({ timeout: 12000 })
     return true
   }
   return false
@@ -361,12 +361,11 @@ test.describe("全量 Tab 遍历与折扣数据审计", () => {
       console.log("STEP 仪表盘时间范围")
       await page.goto(accountPath(""), { waitUntil: "domcontentloaded", timeout: 45000 })
       await expect(page.locator("body")).toContainText(/仪表盘|总预估成本/, { timeout: 45000 })
+      await page.getByRole("button",{name:"技术管理",exact:true}).click()
+      await page.getByText("每日入账趋势与统计",{exact:true}).click()
+      await expect(page.getByRole("button",{name:"7天",exact:true}).first()).toBeVisible({timeout:60000})
       for (const label of COST_RANGES) {
-        const clicked = await clickVisibleButton(page, label)
-        if (!clicked) {
-          findings.push({ level: "warn", area: "UI.dashboard", message: `未找到时间按钮 ${label}` })
-          continue
-        }
+        expect(await clickVisibleButton(page,label),"仪表盘时间范围 "+label).toBeTruthy()
         await page.waitForTimeout(500)
         await assertNoCrash(page, `仪表盘-${label}`)
       }

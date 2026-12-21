@@ -6,6 +6,7 @@
 提供仪表盘、摘要和趋势等核心监控功能
 """
 
+from functools import lru_cache
 from fastapi import APIRouter, HTTPException, Query
 from typing import Dict, List, Optional, Any
 from datetime import datetime
@@ -44,30 +45,15 @@ class DashboardRequest(BaseModel):
 
 
 # 初始化存储管理器
-_dashboard_storage = DashboardStorage()
+
+@lru_cache(maxsize=1)
+def get_dashboard_storage():
+    return DashboardStorage()
+
 
 
 # ==================== 辅助函数 ====================
 
-def _get_provider_for_account(account: Optional[str] = None):
-    """获取账号的Provider实例"""
-    cm = ConfigManager()
-    if not account:
-        ctx = ContextManager()
-        account = ctx.get_last_account()
-    if not account:
-        accounts = cm.list_accounts()
-        if accounts:
-            account = accounts[0].name
-        else:
-            raise HTTPException(status_code=404, detail="No accounts configured")
-
-    account_config = cm.get_account(account)
-    if not account_config:
-        raise HTTPException(status_code=404, detail=f"Account '{account}' not found")
-
-    from cloudlens.cli.utils import get_provider
-    return get_provider(account_config), account
 
 
 # ==================== 仪表盘CRUD端点 ====================
@@ -83,7 +69,7 @@ def list_dashboards(account: Optional[str] = None) -> Dict[str, Any]:
             if account_config:
                 account_id = f"{account_config.access_key_id[:10]}-{account}"
         
-        dashboards = _dashboard_storage.list_dashboards(account_id, include_shared=True)
+        dashboards = get_dashboard_storage().list_dashboards(account_id, include_shared=True)
         return {
             "success": True,
             "data": [dashboard.to_dict() for dashboard in dashboards],
@@ -97,7 +83,7 @@ def list_dashboards(account: Optional[str] = None) -> Dict[str, Any]:
 def get_dashboard_detail(dashboard_id: str) -> Dict[str, Any]:
     """获取仪表盘详情"""
     try:
-        dashboard = _dashboard_storage.get_dashboard(dashboard_id)
+        dashboard = get_dashboard_storage().get_dashboard(dashboard_id)
         if not dashboard:
             raise HTTPException(status_code=404, detail=f"Dashboard {dashboard_id} not found")
         return {
@@ -143,8 +129,8 @@ def create_dashboard(req: DashboardRequest, account: Optional[str] = None) -> Di
             is_shared=req.is_shared
         )
         
-        dashboard_id = _dashboard_storage.create_dashboard(dashboard)
-        created_dashboard = _dashboard_storage.get_dashboard(dashboard_id)
+        dashboard_id = get_dashboard_storage().create_dashboard(dashboard)
+        created_dashboard = get_dashboard_storage().get_dashboard(dashboard_id)
         return {
             "success": True,
             "message": "Dashboard created",
@@ -158,7 +144,7 @@ def create_dashboard(req: DashboardRequest, account: Optional[str] = None) -> Di
 def update_dashboard(dashboard_id: str, req: DashboardRequest) -> Dict[str, Any]:
     """更新自定义仪表盘"""
     try:
-        existing = _dashboard_storage.get_dashboard(dashboard_id)
+        existing = get_dashboard_storage().get_dashboard(dashboard_id)
         if not existing:
             raise HTTPException(status_code=404, detail="Dashboard not found")
         
@@ -185,7 +171,7 @@ def update_dashboard(dashboard_id: str, req: DashboardRequest) -> Dict[str, Any]
             created_at=existing.created_at
         )
         
-        _dashboard_storage.update_dashboard(updated)
+        get_dashboard_storage().update_dashboard(updated)
         return {"success": True, "message": "Dashboard updated"}
     except Exception as e:
         raise handle_api_error(e, "update_dashboard")
@@ -195,7 +181,7 @@ def update_dashboard(dashboard_id: str, req: DashboardRequest) -> Dict[str, Any]
 def delete_dashboard(dashboard_id: str) -> Dict[str, Any]:
     """删除自定义仪表盘"""
     try:
-        success = _dashboard_storage.delete_dashboard(dashboard_id)
+        success = get_dashboard_storage().delete_dashboard(dashboard_id)
         if not success:
             raise HTTPException(status_code=404, detail="Dashboard not found")
         return {"success": True, "message": "Dashboard deleted"}
@@ -206,7 +192,7 @@ def delete_dashboard(dashboard_id: str) -> Dict[str, Any]:
 # ==================== 仪表盘数据端点 ====================
 
 @router.get("/dashboard/summary")
-async def get_summary(
+def get_summary(
     account: Optional[str] = None, 
     force_refresh: bool = Query(False, description="强制刷新缓存")
 ):
@@ -225,49 +211,57 @@ async def get_summary(
             else:
                 raise HTTPException(status_code=400, detail="Account parameter is required")
 
+        # 先确认账号仍然存在，再读取其缓存。
+        cm = ConfigManager()
+        account_config = cm.get_account(account)
+        if not account_config:
+            raise HTTPException(status_code=404, detail=f"Account '{account}' not found")
+
         cache_manager = CacheManager(ttl_seconds=86400)
         
-        # 尝试从缓存获取数据
+        from web.backend.services.verified_costs import snapshot,overview
+        snap=snapshot(account_config)
+        def with_cost(data):
+            if not snap:
+                return data
+            report=overview(snap)
+            change=report["mom"]
+            return {**data,"total_cost":report["current_month"],"cost_source":"verified",
+                    "through":report["through"],"trend_pct":change,"compared_days":report["current_days"],
+                    "cost_trend":"N/A" if change is None else "上升" if change>1 else "下降" if change<-1 else "平稳"}
         cached_result = None
         if not force_refresh:
             cached_result = cache_manager.get(resource_type="dashboard_summary", account_name=account)
             if cached_result:
                 # 同步 idle_count（确保与最近一次扫描一致）
                 idle_data = cache_manager.get(resource_type="dashboard_idle", account_name=account)
-                if not idle_data:
+                if idle_data is None:
                     idle_data = cache_manager.get(resource_type="idle_result", account_name=account)
                 
                 if idle_data:
                     cached_result["idle_count"] = len(idle_data)
                 
-                return {"success": True, "data": cached_result, "cached": True}
+                return {"success": True, "data": with_cost(cached_result), "cached": True}
             
-        # 如果缓存未命中，获取账号配置进行同步更新
-        cm = ConfigManager()
-        account_config = cm.get_account(account)
-        if not account_config:
-            raise HTTPException(status_code=404, detail=f"Account '{account}' not found")
-
         logger.info(f"[get_summary] 缓存未命中，同步获取仪表盘数据: {account}")
         
-        # 调用 api_service 中的后台任务更新函数
         try:
-            from web.backend.api_service import _update_dashboard_summary_cache
+            from web.backend.services.dashboard_service import _update_dashboard_summary_cache
             result = _update_dashboard_summary_cache(account, account_config, force_refresh=force_refresh)
             if result:
-                return {"success": True, "data": result, "cached": False}
+                return {"success": True, "data": with_cost(result), "cached": False}
         except Exception as e:
             logger.error(f"同步更新摘要缓存失败: {e}", exc_info=True)
 
         # 兜底：再次尝试从缓存获取
         result = cache_manager.get(resource_type="dashboard_summary", account_name=account)
         if result:
-            return {"success": True, "data": result, "cached": False}
+            return {"success": True, "data": with_cost(result), "cached": False}
         
         # 如果还是没有数据，返回一个包含基础信息的默认值
         return {
             "success": True, 
-            "data": {
+            "data": with_cost({
                 "account": account,
                 "total_cost": 0.0,
                 "idle_count": 0,
@@ -279,7 +273,7 @@ async def get_summary(
                 "tag_coverage": 0.0,
                 "savings_potential": 0.0,
                 "loading": False
-            }, 
+            }),
             "cached": False
         }
     except HTTPException:
@@ -290,7 +284,7 @@ async def get_summary(
 
 
 @router.get("/dashboard/trend")
-async def get_dashboard_trend(
+def get_dashboard_trend(
     account: Optional[str] = None,
     days: int = 30,
     start_date: Optional[str] = Query(None, description="开始日期 YYYY-MM-DD"),
@@ -307,9 +301,13 @@ async def get_dashboard_trend(
         if not account:
             return {"chart_data": [], "success": True, "message": "未选择账号"}
 
-        # 使用重命名后的 api_service 避免冲突
-        from web.backend.api_service import get_trend
-        return await get_trend(
+        from web.backend.services.dashboard_service import get_trend
+        from web.backend.services import verified_costs
+        config=ConfigManager().get_account(account)
+        snap=verified_costs.snapshot(config) if config else None
+        if snap:
+            return verified_costs.trend(snap,days,start_date,end_date,granularity)
+        return get_trend(
             account=account,
             days=days,
             start_date=start_date,
@@ -327,30 +325,61 @@ async def get_dashboard_trend(
 def get_dashboard_idle(account: Optional[str] = None):
     """获取闲置资源"""
     try:
-        provider, account_name = _get_provider_for_account(account)
+        from cloudlens.core.services.utilization import cache_type
+        from web.backend.api.dependencies import get_account
+
+        config = get_account(account)
+        account_name = config.name
         
-        # 尝试从api.py导入
-        import importlib.util
-        import os
-        
-        api_file_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'api.py')
-        if os.path.exists(api_file_path):
-            spec = importlib.util.spec_from_file_location("api_legacy", api_file_path)
-            api_legacy = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(api_legacy)
-            if hasattr(api_legacy, 'get_idle_resources'):
-                return api_legacy.get_idle_resources(account=account_name)
-        
-        # 如果无法导入，使用简化实现
         cache_manager = CacheManager(ttl_seconds=86400)
         idle_data = cache_manager.get(resource_type="dashboard_idle", account_name=account_name)
-        if not idle_data:
+        if idle_data is None:
             idle_data = cache_manager.get(resource_type="idle_result", account_name=account_name)
         
+        watch = None
+        if config.provider == "aliyun":
+            from cloudlens.core.services.renewal_watch import status
+            from cloudlens.core.database import DatabaseFactory
+
+            try:
+                watch = status(DatabaseFactory.create_adapter("mysql"), config)
+            except Exception:
+                logger.warning("无法读取续费巡检状态", exc_info=True)
+                watch = {"state": "unavailable"}
+        fleet = cache_manager.get(resource_type=cache_type(config), account_name=account_name)
+        if fleet and fleet.get("items"):
+            from cloudlens.core.framework_contract import SavingsOpportunityScanner
+
+            from cloudlens.core.services.renewals import report_with_parts
+
+            try:
+                service = SavingsOpportunityScanner()
+                active = [c for c in service.store.list_contracts(account_name) if c["status"] == "active"]
+                from cloudlens.core.services.renewal_history import basis
+                from cloudlens.core.services.renewal_watch import watch_key
+
+                active, fleet["basis"] = basis(service.db, watch_key(config), active)
+                fleet["renewals"] = report_with_parts(service.db, config, fleet, active)
+            except Exception:
+                logger.warning("续费分析不可用", exc_info=True)
+                fleet["renewal_error"] = True
+            candidates = [row for row in fleet["items"] if row["idle"]]
+            if candidates:
+                try:
+                    scanner = SavingsOpportunityScanner()
+                    scope = f"{config.access_key_id[:10]}-{account_name}"
+                    fleet["orders"] = scanner.latest_orders(scope, candidates)
+                    estimates = scanner.sizing_opportunities(scope, candidates)
+                    fleet["estimates"] = {o["evidence"]["instance_id"]: o for o in estimates}
+                except Exception:
+                    logger.warning("利用率估算不可用", exc_info=True)
+                    fleet["estimate_error"] = True
         return {
             "success": True,
             "data": idle_data if idle_data else [],
-            "cached": True
+            "fleet": fleet,
+            "watch": watch,
+            "cached": idle_data is not None
         }
     except Exception as e:
         raise handle_api_error(e, "get_dashboard_idle")

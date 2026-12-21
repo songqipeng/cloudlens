@@ -113,7 +113,7 @@ async def _check_database() -> tuple[bool, Dict[str, Any]]:
         from cloudlens.core.database import DatabaseFactory
 
         start = time.time()
-        db = DatabaseFactory.create()
+        db = DatabaseFactory.create_adapter("mysql")
 
         # 执行简单查询测试连接
         result = db.query_one("SELECT 1 as test")
@@ -138,7 +138,7 @@ async def _check_database() -> tuple[bool, Dict[str, Any]]:
         logger.error(f"Database health check failed: {e}", exc_info=True)
         return False, {
             "status": "error",
-            "message": f"Database connection failed: {str(e)}"
+            "message": "Database connection failed"
         }
 
 
@@ -185,26 +185,26 @@ async def _check_cache() -> tuple[bool, Dict[str, Any]]:
         # 缓存失败不应导致应用不可用（降级服务）
         return True, {
             "status": "degraded",
-            "message": f"Cache unavailable (degraded mode): {str(e)}"
+            "message": "Cache unavailable (degraded mode)"
         }
 
 
 async def _check_config() -> tuple[bool, Dict[str, Any]]:
     """检查配置管理"""
     try:
-        from cloudlens.core.config_manager import ConfigManager
+        from cloudlens.core.config import ConfigManager
 
         start = time.time()
         cm = ConfigManager()
 
         # 检查是否能访问配置
-        accounts = cm.list_accounts()
+        cm.list_accounts()
 
         duration_ms = round((time.time() - start) * 1000, 2)
 
         return True, {
             "status": "ok",
-            "message": f"Config loaded successfully ({len(accounts)} accounts)",
+            "message": "Configuration loaded",
             "response_time_ms": duration_ms
         }
 
@@ -212,7 +212,7 @@ async def _check_config() -> tuple[bool, Dict[str, Any]]:
         logger.error(f"Config health check failed: {e}", exc_info=True)
         return False, {
             "status": "error",
-            "message": f"Config system failed: {str(e)}"
+            "message": "Configuration unavailable"
         }
 
 
@@ -240,10 +240,10 @@ async def health_metrics() -> Dict[str, Any]:
 
     包含更详细的系统指标，用于监控仪表盘
     """
-    import psutil
     import os
 
     try:
+        import psutil
         # 系统资源使用情况
         cpu_percent = psutil.cpu_percent(interval=0.1)
         memory = psutil.virtual_memory()
@@ -281,5 +281,5 @@ async def health_metrics() -> Dict[str, Any]:
         logger.error(f"Failed to get health metrics: {e}")
         return {
             "status": "error",
-            "message": str(e)
+            "message": "Metrics unavailable"
         }

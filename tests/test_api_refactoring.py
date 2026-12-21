@@ -48,7 +48,7 @@ class TestBillRepository:
     
     def test_get_billing_overview_no_data(self):
         """测试获取账单概览（无数据）"""
-        repo = BillRepository()
+        repo = BillRepository(db=Mock())
         
         with patch.object(repo.db, 'query_one') as mock_query:
             mock_query.return_value = None

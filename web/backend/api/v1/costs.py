@@ -9,15 +9,16 @@
 - 预算管理
 """
 
+from cloudlens.core.billing.overview import get_billing_overview_from_db as _get_billing_overview_from_db
 from fastapi import APIRouter, HTTPException, Query
 from typing import List, Dict, Optional, Any
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
+from web.backend.services import verified_costs
 import logging
 
-from cloudlens.core.config import ConfigManager, CloudAccount
-from cloudlens.core.context import ContextManager
 from cloudlens.core.cache import CacheManager
-from cloudlens.core.database import DatabaseFactory
+from cloudlens.runtime_config import billing_ttl
+import uuid
 
 logger = logging.getLogger(__name__)
 
@@ -27,25 +28,7 @@ router = APIRouter(prefix="/api")
 
 # ==================== 辅助函数 ====================
 
-def _get_provider_for_account(account: Optional[str] = None):
-    """获取账号的Provider实例"""
-    cm = ConfigManager()
-    if not account:
-        ctx = ContextManager()
-        account = ctx.get_last_account()
-    if not account:
-        accounts = cm.list_accounts()
-        if accounts:
-            account = accounts[0].name
-        else:
-            raise HTTPException(status_code=404, detail="No accounts configured")
-
-    account_config = cm.get_account(account)
-    if not account_config:
-        raise HTTPException(status_code=404, detail=f"Account '{account}' not found")
-
-    from cloudlens.cli.utils import get_provider
-    return get_provider(account_config), account
+from web.backend.api.dependencies import get_account, get_provider_for_account as _get_provider_for_account
 
 
 def _get_billing_cycle_default() -> str:
@@ -53,345 +36,18 @@ def _get_billing_cycle_default() -> str:
     return datetime.now().strftime("%Y-%m")
 
 
-def _get_billing_overview_from_db(
-    account_config: CloudAccount,
-    billing_cycle: Optional[str] = None,
-) -> Optional[Dict[str, Any]]:
-    """
-    从本地账单数据库读取成本概览（优先使用，速度快）
-
-    Args:
-        account_config: 账号配置对象
-        billing_cycle: 账期，格式 YYYY-MM，默认当前月
-
-    Returns:
-        成本概览数据，如果数据库不存在或读取失败则返回 None
-    """
-    try:
-        if billing_cycle is None:
-            billing_cycle = datetime.now().strftime("%Y-%m")
-
-        db = DatabaseFactory.create_adapter("mysql")
-
-        # 构造正确的 account_id 格式：{access_key_id[:10]}-{account_name}
-        account_id = f"{account_config.access_key_id[:10]}-{account_config.name}"
-
-        # 验证 account_id 是否存在（精确匹配）
-        account_result = db.query_one("""
-            SELECT DISTINCT account_id
-            FROM bill_items
-            WHERE account_id = %s
-            LIMIT 1
-        """, (account_id,))
-
-        if not account_result:
-            # 尝试模糊匹配（兼容旧数据）
-            logger.warning(f"精确匹配失败，尝试模糊匹配: {account_id}")
-            account_result = db.query_one("""
-                SELECT DISTINCT account_id
-                FROM bill_items
-                WHERE account_id LIKE %s
-                LIMIT 1
-            """, (f"%{account_config.name}%",))
-
-            if not account_result:
-                logger.warning(f"未找到账号 '{account_config.name}' 的账单数据")
-                return None
-
-            # 处理字典格式的结果（MySQL）
-            if isinstance(account_result, dict):
-                matched_account_id = account_result.get('account_id')
-            else:
-                matched_account_id = account_result[0] if account_result else None
-
-            if matched_account_id and matched_account_id != account_id:
-                logger.warning(f"使用模糊匹配的 account_id: {matched_account_id}")
-                account_id = matched_account_id
-
-        # 按产品聚合当月成本
-        product_results = db.query("""
-            SELECT
-                product_name,
-                product_code,
-                subscription_type,
-                SUM(pretax_amount) as total_pretax
-            FROM bill_items
-            WHERE account_id = %s
-                AND billing_cycle = %s
-                AND pretax_amount IS NOT NULL
-            GROUP BY product_name, product_code, subscription_type
-        """, (account_id, billing_cycle))
-
-        by_product: Dict[str, float] = {}
-        by_product_name: Dict[str, str] = {}
-        by_product_subscription: Dict[str, Dict[str, float]] = {}
-        total = 0.0
-
-        for row in product_results:
-            # 处理字典格式的结果（MySQL）
-            if isinstance(row, dict):
-                product_name = row.get('product_name') or "unknown"
-                product_code = row.get('product_code') or "unknown"
-                subscription_type = row.get('subscription_type') or "Unknown"
-                pretax = float(row.get('total_pretax') or 0)
-            else:
-                product_name = row[0] or "unknown"
-                product_code = row[1] or "unknown"
-                subscription_type = row[2] or "Unknown"
-                pretax = float(row[3] or 0)
-
-            if pretax <= 0:
-                continue
-
-            if product_code not in by_product_name:
-                by_product_name[product_code] = product_name
-
-            by_product[product_code] = by_product.get(product_code, 0.0) + pretax
-            by_product_subscription.setdefault(product_code, {})
-            by_product_subscription[product_code][subscription_type] = (
-                by_product_subscription[product_code].get(subscription_type, 0.0) + pretax
-            )
-
-            total += pretax
-
-        # 检查是否有任何记录
-        if len(by_product) == 0:
-            logger.info(f"数据库中没有账期 {billing_cycle} 的数据，将使用API查询")
-            return None
-
-        return {
-            "billing_cycle": billing_cycle,
-            "total_pretax": round(total, 2),
-            "by_product": {k: round(v, 2) for k, v in by_product.items()},
-            "by_product_name": by_product_name,
-            "by_product_subscription": {
-                code: {k: round(v, 2) for k, v in sub.items()}
-                for code, sub in by_product_subscription.items()
-            },
-            "data_source": "local_db"
-        }
-
-    except Exception as e:
-        logger.error(f"从本地数据库读取账单概览失败: {str(e)}")
-        return None
+from cloudlens.providers.aliyun.billing import query_bill_overview as _bss_query_bill_overview
+from cloudlens.providers.aliyun.billing import query_instance_bill as _bss_query_instance_bill
+from web.backend.services.cost_service import CostService, get_billing_overview_totals as _get_billing_overview_totals
 
 
-def _bss_query_instance_bill(
-    account_config: CloudAccount,
-    billing_cycle: str,
-    product_code: str,
-    subscription_type: Optional[str] = None,
-) -> List[Dict[str, Any]]:
-    """
-    调用阿里云 BSS OpenAPI QueryInstanceBill，返回原始条目列表
-    """
-    try:
-        from aliyunsdkcore.client import AcsClient
-        from aliyunsdkcore.request import CommonRequest
-    except Exception as e:
-        raise RuntimeError(f"阿里云 SDK 不可用：{e}")
+@router.get("/cost/explore")
+def explore_cost(account: str, start: Optional[date]=None, end: Optional[date]=None,
+                 prior: Optional[date]=None, dimension: str="product_name",
+                 search: str=Query("",max_length=200)):
+    data=verified_costs.explore(get_account(account),start,end,prior,dimension,search)
+    return {"success":True,"data":data}
 
-    import json
-
-    client = AcsClient(
-        account_config.access_key_id,
-        account_config.access_key_secret,
-        "cn-hangzhou",
-    )
-
-    items: List[Dict[str, Any]] = []
-    page_num = 1
-    page_size = 100
-
-    while True:
-        request = CommonRequest()
-        request.set_domain("business.aliyuncs.com")
-        request.set_version("2017-12-14")
-        request.set_action_name("QueryInstanceBill")
-        request.set_method("POST")
-
-        request.add_query_param("BillingCycle", billing_cycle)
-        request.add_query_param("ProductCode", product_code)
-        if subscription_type:
-            request.add_query_param("SubscriptionType", subscription_type)
-        request.add_query_param("PageNum", page_num)
-        request.add_query_param("PageSize", page_size)
-
-        resp = client.do_action_with_exception(request)
-        data = json.loads(resp)
-
-        # 兼容不同返回结构
-        data_node = data.get("Data") or {}
-        items_node = (data_node.get("Items") or {}).get("Item")
-        if items_node is None:
-            items_node = data_node.get("Item")
-        if items_node is None:
-            items_node = []
-        if not isinstance(items_node, list):
-            items_node = [items_node]
-
-        items.extend([i for i in items_node if isinstance(i, dict)])
-
-        total_count = int(data.get("TotalCount") or data_node.get("TotalCount") or 0)
-        if total_count and len(items) >= total_count:
-            break
-        if len(items_node) < page_size:
-            break
-        page_num += 1
-
-    return items
-
-
-def _bss_query_bill_overview(
-    account_config: CloudAccount,
-    billing_cycle: str
-) -> List[Dict[str, Any]]:
-    """
-    调用阿里云 BSS OpenAPI QueryBillOverview，返回 Item 列表
-    """
-    try:
-        from aliyunsdkcore.client import AcsClient
-        from aliyunsdkcore.request import CommonRequest
-    except Exception as e:
-        raise RuntimeError(f"阿里云 SDK 不可用：{e}")
-
-    import json
-
-    client = AcsClient(
-        account_config.access_key_id,
-        account_config.access_key_secret,
-        "cn-hangzhou",
-    )
-
-    request = CommonRequest()
-    request.set_domain("business.aliyuncs.com")
-    request.set_version("2017-12-14")
-    request.set_action_name("QueryBillOverview")
-    request.set_method("POST")
-    request.add_query_param("BillingCycle", billing_cycle)
-
-    resp = client.do_action_with_exception(request)
-    data = json.loads(resp)
-
-    data_node = (data.get("Data") or {})
-    items_node = ((data_node.get("Items") or {}).get("Item")) or []
-    if not isinstance(items_node, list):
-        items_node = [items_node]
-    return [i for i in items_node if isinstance(i, dict)]
-
-
-def _get_billing_overview_totals(
-    account_config: CloudAccount,
-    billing_cycle: Optional[str] = None,
-    force_refresh: bool = False,
-) -> Dict[str, Any]:
-    """
-    从账单概览计算总额和分类
-
-    返回：
-    - total_pretax: 按产品聚合后的总额（使用 PretaxAmount）
-    - by_product: {product_code: pretax_amount_sum}
-    """
-    if billing_cycle is None:
-        billing_cycle = _get_billing_cycle_default()
-
-    cache_key = f"billing_overview_totals_{billing_cycle}"
-    cache_manager = CacheManager(ttl_seconds=86400)
-
-    # 检查缓存
-    if not force_refresh:
-        cached = cache_manager.get(
-            resource_type=cache_key,
-            account_name=account_config.name
-        )
-        if cached and isinstance(cached, list) and len(cached) > 0:
-            cached_dict = cached[0] if isinstance(cached[0], dict) else None
-            if cached_dict and "total_pretax" in cached_dict:
-                return cached_dict
-
-    # 优先从本地数据库读取
-    if not force_refresh:
-        db_result = _get_billing_overview_from_db(account_config, billing_cycle)
-        if db_result is not None:
-            logger.info(
-                f"✅ 从本地数据库读取账单概览: {account_config.name}, "
-                f"{billing_cycle}, 总成本={db_result.get('total_pretax', 0)}"
-            )
-            cache_manager.set(
-                resource_type=cache_key,
-                account_name=account_config.name,
-                data=[db_result]
-            )
-            return db_result
-        logger.info(f"📡 数据库中没有账期 {billing_cycle} 的数据，通过API查询")
-
-    # 从API查询
-    logger.info(f"正在通过BSS API查询账单概览: {account_config.name}, {billing_cycle}")
-    try:
-        items = _bss_query_bill_overview(account_config, billing_cycle)
-        if not items:
-            logger.warning(f"⚠️  API查询返回空数据: {account_config.name}, {billing_cycle}")
-    except Exception as e:
-        logger.error(f"❌ BSS API查询失败: {account_config.name}, {billing_cycle}")
-        raise
-
-    by_product: Dict[str, float] = {}
-    by_product_name: Dict[str, str] = {}
-    by_product_subscription: Dict[str, Dict[str, float]] = {}
-    total = 0.0
-
-    for it in items:
-        product_code = (it.get("ProductCode") or it.get("PipCode") or "unknown")
-        product_name = it.get("ProductName") or ""
-        subscription_type = it.get("SubscriptionType") or "Unknown"
-
-        pretax = it.get("PretaxAmount")
-        try:
-            pretax_f = float(pretax) if pretax is not None else 0.0
-        except Exception:
-            pretax_f = 0.0
-        if pretax_f == 0:
-            continue
-
-        if product_code not in by_product_name and product_name:
-            by_product_name[product_code] = str(product_name)
-
-        by_product[product_code] = float(
-            by_product.get(product_code, 0.0) + pretax_f
-        )
-        by_product_subscription.setdefault(product_code, {})
-        by_product_subscription[product_code][subscription_type] = float(
-            by_product_subscription[product_code].get(subscription_type, 0.0) +
-            pretax_f
-        )
-
-        total += pretax_f
-
-    result = {
-        "billing_cycle": billing_cycle,
-        "total_pretax": round(float(total), 2),
-        "by_product": {k: round(float(v), 2) for k, v in by_product.items()},
-        "by_product_name": by_product_name,
-        "by_product_subscription": {
-            code: {k: round(float(v), 2) for k, v in sub.items()}
-            for code, sub in by_product_subscription.items()
-        },
-        "data_source": "bss_api",
-    }
-
-    if total == 0:
-        logger.warning(f"⚠️  API查询账期 {billing_cycle} 的总成本为0")
-
-    cache_manager.set(
-        resource_type=cache_key,
-        account_name=account_config.name,
-        data=[result]
-    )
-    logger.info(f"✅ 通过API获取账单概览成功: {account_config.name}, {billing_cycle}")
-    return result
-
-
-# ==================== 成本分析端点 ====================
 
 @router.get("/cost/overview")
 def get_cost_overview(
@@ -399,258 +55,26 @@ def get_cost_overview(
     force_refresh: bool = Query(False, description="强制刷新缓存")
 ):
     """获取成本概览（优先账单口径，带24小时缓存）"""
-    provider, account_name = _get_provider_for_account(account)
+    account_config = get_account(account)
+    snap=verified_costs.snapshot(account_config)
+    if snap:
+        report = verified_costs.overview(snap, include_outlook=True)
+        report["management"] = verified_costs.management(snap, account_config)
+        return {"success": True, "data": report, "cached": False}
+    account_name = account_config.name
+    cache_manager = CacheManager(ttl_seconds=billing_ttl())
 
-    # 初始化缓存管理器，TTL设置为24小时
-    cache_manager = CacheManager(ttl_seconds=86400)
-
-    # 尝试从缓存获取数据
+    now = datetime.now()
+    key = now.strftime("cost_comparison_%Y-%m-%d")
     if not force_refresh:
-        cached_result = cache_manager.get(
-            resource_type="cost_overview",
-            account_name=account_name
-        )
-        if cached_result is not None:
-            return {
-                "success": True,
-                "data": cached_result,
-                "cached": True,
-            }
-
-    # 计算新数据
-    cm = ConfigManager()
-    account_config = cm.get_account(account_name)
+        cached = cache_manager.get(resource_type=key, account_name=account_name)
+        if cached is not None:
+            return {"success": True, "data": cached, "cached": True}
 
     try:
-        now = datetime.now()
-        current_cycle = now.strftime("%Y-%m")
-
-        # 计算上月账期
-        first_day_this_month = now.replace(day=1)
-        last_day_last_month = first_day_this_month - timedelta(days=1)
-        last_cycle = last_day_last_month.strftime("%Y-%m")
-
-        logger.info(
-            f"📊 成本概览查询: 账号={account_name}, "
-            f"当前账期={current_cycle}, 上月账期={last_cycle}"
-        )
-
-        # 获取当月数据
-        current_totals = _get_billing_overview_totals(
-            account_config,
-            billing_cycle=current_cycle,
-            force_refresh=False
-        ) if account_config else None
-
-        # 获取上月数据
-        last_totals = None
-        if account_config:
-            last_totals = _get_billing_overview_totals(
-                account_config,
-                billing_cycle=last_cycle,
-                force_refresh=False
-            )
-            # 如果数据库没有数据，强制通过API获取
-            if last_totals is None or (
-                last_totals.get("total_pretax", 0) == 0 and
-                last_totals.get("data_source") == "local_db"
-            ):
-                logger.info(f"🔄 上月数据不可用，强制通过API获取: {last_cycle}")
-                try:
-                    last_totals = _get_billing_overview_totals(
-                        account_config,
-                        billing_cycle=last_cycle,
-                        force_refresh=True
-                    )
-                except Exception as e:
-                    logger.error(f"❌ 强制刷新上月数据失败: {str(e)}")
-                    last_totals = None
-
-        # 计算本月已过天数（用于环比对比）
-        current_day = now.day
-        first_day_this_month = now.replace(day=1)
-        
-        # 本月成本：1月1日到1月6日（如果今天是6号）
-        current_month_start = first_day_this_month
-        current_month_end = now
-        
-        # 上月相同天数：12月1日到12月6日
-        last_month_end = first_day_this_month - timedelta(days=1)
-        last_month_start = last_month_end.replace(day=1)
-        last_month_comparable_end = last_month_start + timedelta(days=current_day - 1)
-        if last_month_comparable_end > last_month_end:
-            last_month_comparable_end = last_month_end
-        
-        # 使用成本趋势分析器获取指定日期范围的成本（更准确）
-        from cloudlens.core.cost_trend_analyzer import CostTrendAnalyzer
-        analyzer = CostTrendAnalyzer()
-        
-        # 获取本月成本（从1月1日到今天）
-        current_month_cost = 0.0
-        try:
-            current_cost_data = analyzer.get_real_cost_from_bills(
-                account_name=account_name,
-                start_date=current_month_start.strftime("%Y-%m-%d"),
-                end_date=current_month_end.strftime("%Y-%m-%d")
-            )
-            if current_cost_data and "error" not in current_cost_data:
-                if "chart_data" in current_cost_data and "costs" in current_cost_data["chart_data"]:
-                    costs = current_cost_data["chart_data"]["costs"]
-                    if isinstance(costs, list) and len(costs) > 0:
-                        current_month_cost = float(sum(costs))
-                        logger.info(f"✅ 本月成本（从chart_data计算）: {current_month_cost}")
-                    else:
-                        current_totals = _get_billing_overview_totals(account_config, billing_cycle=current_cycle, force_refresh=False) if account_config else None
-                        current_month_cost = float((current_totals or {}).get("total_pretax") or 0.0)
-                elif "total_cost" in current_cost_data:
-                    current_month_cost = float(current_cost_data.get("total_cost", 0.0))
-                else:
-                    current_totals = _get_billing_overview_totals(account_config, billing_cycle=current_cycle, force_refresh=False) if account_config else None
-                    current_month_cost = float((current_totals or {}).get("total_pretax") or 0.0)
-            else:
-                current_totals = _get_billing_overview_totals(account_config, billing_cycle=current_cycle, force_refresh=False) if account_config else None
-                current_month_cost = float((current_totals or {}).get("total_pretax") or 0.0)
-        except Exception as e:
-            logger.warning(f"⚠️  获取本月成本失败，回退到账单概览API: {str(e)}")
-            current_totals = _get_billing_overview_totals(account_config, billing_cycle=current_cycle, force_refresh=False) if account_config else None
-            current_month_cost = float((current_totals or {}).get("total_pretax") or 0.0)
-        
-        # 获取上月相同天数的成本
-        last_month_cost = 0.0
-        try:
-            last_cost_data = analyzer.get_real_cost_from_bills(
-                account_name=account_name,
-                start_date=last_month_start.strftime("%Y-%m-%d"),
-                end_date=last_month_comparable_end.strftime("%Y-%m-%d")
-            )
-            if last_cost_data and "error" not in last_cost_data:
-                if "chart_data" in last_cost_data and "costs" in last_cost_data["chart_data"]:
-                    costs = last_cost_data["chart_data"]["costs"]
-                    if isinstance(costs, list) and len(costs) > 0:
-                        last_month_cost = float(sum(costs))
-                        logger.info(f"✅ 上月成本（从chart_data计算）: {last_month_cost}")
-                    else:
-                        last_totals = _get_billing_overview_totals(account_config, billing_cycle=last_cycle, force_refresh=False) if account_config else None
-                        if last_totals:
-                            last_month_total = float(last_totals.get("total_pretax") or 0.0)
-                            last_month_days = last_month_end.day
-                            last_month_cost = last_month_total * (current_day / last_month_days) if last_month_days > 0 else 0.0
-                elif "total_cost" in last_cost_data:
-                    last_month_cost = float(last_cost_data.get("total_cost", 0.0))
-                else:
-                    last_totals = _get_billing_overview_totals(account_config, billing_cycle=last_cycle, force_refresh=False) if account_config else None
-                    if last_totals:
-                        last_month_total = float(last_totals.get("total_pretax") or 0.0)
-                        last_month_days = last_month_end.day
-                        last_month_cost = last_month_total * (current_day / last_month_days) if last_month_days > 0 else 0.0
-            else:
-                last_totals = _get_billing_overview_totals(account_config, billing_cycle=last_cycle, force_refresh=False) if account_config else None
-                if last_totals:
-                    last_month_total = float(last_totals.get("total_pretax") or 0.0)
-                    last_month_days = last_month_end.day
-                    last_month_cost = last_month_total * (current_day / last_month_days) if last_month_days > 0 else 0.0
-        except Exception as e:
-            logger.warning(f"⚠️  获取上月成本失败，回退到账单概览API（按比例计算）: {str(e)}")
-            last_totals = _get_billing_overview_totals(account_config, billing_cycle=last_cycle, force_refresh=False) if account_config else None
-            if last_totals:
-                last_month_total = float(last_totals.get("total_pretax") or 0.0)
-                last_month_days = last_month_end.day
-                last_month_cost = last_month_total * (current_day / last_month_days) if last_month_days > 0 else 0.0
-
-        logger.info(
-            f"💰 成本数据: 本月（{current_day}天）={current_month_cost}, 上月（{current_day}天）={last_month_cost}"
-        )
-
-        mom = (
-            (current_month_cost - last_month_cost) / last_month_cost * 100
-            if last_month_cost > 0 else 0.0
-        )
-        
-        # 计算同比（去年同期相同天数：2025年1月1日-1月6日 vs 2026年1月1日-1月6日）
-        yoy = 0.0
-        last_year_cost = 0.0
-        try:
-            # 去年同期范围
-            last_year_start = datetime(now.year - 1, now.month, 1)
-            last_year_end = datetime(now.year - 1, now.month, current_day)
-            
-            logger.info(f"📊 计算同比: 去年同期范围 {last_year_start.strftime('%Y-%m-%d')} 至 {last_year_end.strftime('%Y-%m-%d')}")
-            
-            last_year_cost_data = analyzer.get_real_cost_from_bills(
-                account_name=account_name,
-                start_date=last_year_start.strftime("%Y-%m-%d"),
-                end_date=last_year_end.strftime("%Y-%m-%d")
-            )
-            if last_year_cost_data and "error" not in last_year_cost_data:
-                if "chart_data" in last_year_cost_data and "costs" in last_year_cost_data["chart_data"]:
-                    costs = last_year_cost_data["chart_data"]["costs"]
-                    if isinstance(costs, list) and len(costs) > 0:
-                        last_year_cost = float(sum(costs))
-                        logger.info(f"✅ 去年同期成本（从chart_data计算）: {last_year_cost}")
-                    else:
-                        # 如果数据库查询失败，尝试从账单概览API获取（按比例计算）
-                        last_year_cycle = last_year_start.strftime("%Y-%m")
-                        last_year_totals = _get_billing_overview_totals(account_config, billing_cycle=last_year_cycle, force_refresh=False) if account_config else None
-                        if last_year_totals:
-                            last_year_total = float(last_year_totals.get("total_pretax") or 0.0)
-                            # 按比例计算：去年同期总成本 * (已过天数 / 该月总天数)
-                            last_year_month_days = (datetime(last_year_start.year, last_year_start.month + 1, 1) - timedelta(days=1)).day if last_year_start.month < 12 else 31
-                            last_year_cost = last_year_total * (current_day / last_year_month_days) if last_year_month_days > 0 else 0.0
-                            logger.info(f"   去年同期总成本={last_year_total}, 总天数={last_year_month_days}, 已过天数={current_day}, 按比例计算={last_year_cost}")
-                elif "total_cost" in last_year_cost_data:
-                    last_year_cost = float(last_year_cost_data.get("total_cost", 0.0))
-                else:
-                    # 回退到账单概览API（按比例计算）
-                    last_year_cycle = last_year_start.strftime("%Y-%m")
-                    last_year_totals = _get_billing_overview_totals(account_config, billing_cycle=last_year_cycle, force_refresh=False) if account_config else None
-                    if last_year_totals:
-                        last_year_total = float(last_year_totals.get("total_pretax") or 0.0)
-                        last_year_month_days = (datetime(last_year_start.year, last_year_start.month + 1, 1) - timedelta(days=1)).day if last_year_start.month < 12 else 31
-                        last_year_cost = last_year_total * (current_day / last_year_month_days) if last_year_month_days > 0 else 0.0
-        except Exception as e:
-            logger.warning(f"⚠️  获取去年同期成本失败: {str(e)}")
-            # 尝试从账单概览API获取（按比例计算）
-            try:
-                last_year_cycle = datetime(now.year - 1, now.month, 1).strftime("%Y-%m")
-                last_year_totals = _get_billing_overview_totals(account_config, billing_cycle=last_year_cycle, force_refresh=False) if account_config else None
-                if last_year_totals:
-                    last_year_total = float(last_year_totals.get("total_pretax") or 0.0)
-                    last_year_month_days = (datetime(now.year - 1, now.month + 1, 1) - timedelta(days=1)).day if now.month < 12 else 31
-                    last_year_cost = last_year_total * (current_day / last_year_month_days) if last_year_month_days > 0 else 0.0
-            except:
-                last_year_cost = 0.0
-        
-        # 计算同比
-        yoy = (
-            (current_month_cost - last_year_cost) / last_year_cost * 100
-            if last_year_cost > 0 else 0.0
-        )
-        
-        logger.info(f"📊 同比数据: 今年（{current_day}天）={current_month_cost}, 去年（{current_day}天）={last_year_cost}, 同比={yoy:.2f}%")
-
-        result_data = {
-            "current_month": round(current_month_cost, 2),
-            "last_month": round(last_month_cost, 2),
-            "yoy": round(yoy, 2),
-            "mom": round(mom, 2),
-            "current_cycle": current_cycle,
-            "last_cycle": last_cycle,
-            "current_days": current_day,
-            "comparable_days": current_day,
-        }
-
-        # 保存到缓存
-        cache_manager.set(
-            resource_type="cost_overview",
-            account_name=account_name,
-            data=result_data
-        )
-
-        return {
-            "success": True,
-            "data": result_data,
-            "cached": False,
-        }
+        result = CostService(cache=cache_manager).comparison(account_config, now, force_refresh)
+        cache_manager.set(resource_type=key, account_name=account_name, data=result)
+        return {"success": True, "data": result, "cached": False}
     except Exception as e:
         logger.error(f"❌ 获取成本概览失败: {str(e)}", exc_info=True)
         return {
@@ -677,9 +101,8 @@ def get_cost_attribution(
 
     只读本地 bill_items，不调用云厂商写接口。多云账单只要落入同一张表即可复用。
     """
-    _, account_name = _get_provider_for_account(account)
-    cm = ConfigManager()
-    account_config = cm.get_account(account_name)
+    account_config = get_account(account)
+    account_name = account_config.name
     access_key_id = account_config.access_key_id if account_config else None
 
     try:
@@ -712,15 +135,22 @@ def get_cost_breakdown(
     billing_cycle: Optional[str] = Query(None, description="账期 yyyy-MM，默认当月"),
 ):
     """获取成本构成（优先账单口径，带24小时缓存）"""
-    provider, account_name = _get_provider_for_account(account)
+    account_config = get_account(account)
+    account_name = account_config.name
+    if not billing_cycle:
+        snap=verified_costs.snapshot(account_config)
+        if snap:
+            return {"success":True,"data":verified_costs.breakdown(snap),"cached":False}
+    billing_cycle = billing_cycle or _get_billing_cycle_default()
+    cache_key = f"cost_breakdown_net_{billing_cycle}"
 
     # 初始化缓存管理器
-    cache_manager = CacheManager(ttl_seconds=86400)
+    cache_manager = CacheManager(ttl_seconds=billing_ttl())
 
     # 尝试从缓存获取数据
     if not force_refresh:
         cached_result = cache_manager.get(
-            resource_type="cost_breakdown",
+            resource_type=cache_key,
             account_name=account_name
         )
         if cached_result is not None:
@@ -731,49 +161,20 @@ def get_cost_breakdown(
             }
 
     # 计算新数据
-    cm = ConfigManager()
-    account_config = cm.get_account(account_name)
 
     try:
         totals = _get_billing_overview_totals(
             account_config,
-            billing_cycle=billing_cycle
-        ) if account_config else None
+            billing_cycle=billing_cycle, force_refresh=force_refresh
+        )
 
-        by_product = (totals or {}).get("by_product") or {}
-        total = float((totals or {}).get("total_pretax") or 0.0)
-        by_product_name = (totals or {}).get("by_product_name") or {}
-        by_product_subscription = (totals or {}).get("by_product_subscription") or {}
-
-        # 构建分类列表
-        categories = []
-        for code, amount in by_product.items():
-            try:
-                amount_f = float(amount or 0.0)
-            except Exception:
-                amount_f = 0.0
-            if amount_f <= 0:
-                continue
-            categories.append({
-                "code": code,
-                "name": by_product_name.get(code) or code,
-                "amount": round(amount_f, 2),
-                "subscription": by_product_subscription.get(code) or {},
-            })
-        categories.sort(key=lambda x: float(x.get("amount") or 0.0), reverse=True)
-
-        result_data = {
-            "by_type": by_product,
-            "total": round(float(total), 2),
-            "billing_cycle": (totals or {}).get("billing_cycle") or billing_cycle,
-            "source": "billing_overview",
-            "categories": categories,
-            "by_product_name": by_product_name,
-        }
+        result_data = CostService.breakdown(totals)
+        if not result_data["by_type"]:
+            return {"success": True, "data": result_data, "cached": False}
 
         # 保存到缓存
         cache_manager.set(
-            resource_type="cost_breakdown",
+            resource_type=cache_key,
             account_name=account_name,
             data=result_data
         )
@@ -784,15 +185,8 @@ def get_cost_breakdown(
             "cached": False,
         }
     except Exception as e:
-        logger.error(f"获取成本构成失败: {str(e)}")
-        return {
-            "success": True,
-            "data": {
-                "by_type": {},
-                "total": 0,
-            },
-            "cached": False,
-        }
+        logger.exception("获取成本构成失败")
+        raise HTTPException(status_code=502, detail="获取成本构成失败") from e
 
 
 @router.get("/cost/budget")
@@ -801,9 +195,8 @@ def get_budget(account: Optional[str] = None):
     from cloudlens.core.budget_manager import BudgetStorage
     from cloudlens.core.bill_storage import BillStorageManager
     
-    provider, account_name = _get_provider_for_account(account)
-    cm = ConfigManager()
-    account_config = cm.get_account(account_name)
+    account_config = get_account(account)
+    account_name = account_config.name
     
     # 构造正确的 account_id 格式：{access_key_id[:10]}-{account_name}
     account_id = f"{account_config.access_key_id[:10]}-{account_config.name}"
@@ -844,9 +237,8 @@ def set_budget(budget_data: Dict[str, Any], account: Optional[str] = None):
     from cloudlens.core.budget_manager import BudgetStorage, Budget, AlertThreshold
     from datetime import datetime
     
-    provider, account_name = _get_provider_for_account(account)
-    cm = ConfigManager()
-    account_config = cm.get_account(account_name)
+    account_config = get_account(account)
+    account_name = account_config.name
     account_id = f"{account_config.access_key_id[:10]}-{account_config.name}"
     
     storage = BudgetStorage()
@@ -904,3 +296,179 @@ def set_budget(budget_data: Dict[str, Any], account: Optional[str] = None):
         "success": True,
         "message": "预算设置成功"
     }
+
+
+from pydantic import BaseModel, Field
+from fastapi import Depends
+from decimal import Decimal
+from web.backend.auth_middleware import get_current_username
+
+
+class FinanceLimits(BaseModel):
+    month: str
+    resource: Optional[Decimal] = Field(...,gt=0,max_digits=16,decimal_places=2)
+    cash: Optional[Decimal] = Field(...,gt=0,max_digits=16,decimal_places=2)
+    threshold: int = Field(ge=1,le=100)
+
+
+@router.get("/cost/finance")
+def finance(account: str):
+    from web.backend.services.finance_report import report
+    config=get_account(account)
+    snap=verified_costs.snapshot(config,True)
+    if not snap:
+        raise HTTPException(422,"仅支持阿里云")
+    return {"data":report(snap,config)}
+
+
+@router.post("/cost/finance/limits")
+def finance_limits(account: str, limits: FinanceLimits, actor: str=Depends(get_current_username)):
+    from cloudlens.core.billing.finance import TZ
+    snap=verified_costs.snapshot(get_account(account),True)
+    if not snap or limits.month!=str(snap[2])[:7]:
+        raise HTTPException(422,"请刷新后设置当月预算")
+    db,key=snap[:2]
+    db.execute("""INSERT INTO finance_limits VALUES(%s,%s,%s,%s,%s,%s,%s)
+        ON DUPLICATE KEY UPDATE resource=VALUES(resource),cash=VALUES(cash),threshold=VALUES(threshold),
+        actor=VALUES(actor),updated=VALUES(updated)""",
+        (key,limits.month,limits.resource,limits.cash,limits.threshold,actor,datetime.now(TZ).replace(tzinfo=None)))
+    return {"success":True}
+
+
+class PaymentPlan(BaseModel):
+    instance: str = Field(min_length=1,max_length=150)
+    expires: date
+    day: date
+    amount: Optional[Decimal] = Field(...,gt=0,max_digits=16,decimal_places=2)
+
+
+@router.post("/cost/finance/plan")
+def save_plan(account: str, plan: PaymentPlan, actor: str=Depends(get_current_username)):
+    from cloudlens.core.billing.finance import TZ
+    from web.backend.services.finance_report import calendar
+    config=get_account(account)
+    snap=verified_costs.snapshot(config,True)
+    if not snap:
+        raise HTTPException(422,"仅支持阿里云")
+    db,key,today=snap[:3]
+    if plan.amount is None:
+        db.execute("DELETE FROM finance_plans WHERE scope=%s AND instance=%s AND expires=%s",
+                   (key,plan.instance,plan.expires))
+    else:
+        schedule=calendar(db,key,config,today)
+        if not today<=plan.day<=plan.expires or not schedule or not any(
+                x["instance"]==plan.instance and x["expires"]==plan.expires for x in schedule["entries"]):
+            raise HTTPException(422,"请核对最新实例、付款日及到期日")
+        db.execute("""INSERT INTO finance_plans VALUES(%s,%s,%s,%s,%s,%s,%s)
+            ON DUPLICATE KEY UPDATE pay_day=VALUES(pay_day),amount=VALUES(amount),
+            actor=VALUES(actor),updated=VALUES(updated)""",
+            (key,plan.instance,plan.expires,plan.day,plan.amount,actor,datetime.now(TZ).replace(tzinfo=None)))
+    return {"success":True}
+
+
+@router.get("/cost/resource-review")
+def resource_review(account: str):
+    from cloudlens.core.services.resource_review import scope
+    config=get_account(account)
+    if config.provider!="aliyun":
+        raise HTTPException(422,"仅支持阿里云")
+    return {"data":CacheManager().get(scope(config),config.name)}
+
+
+@router.post("/cost/resource-review")
+def refresh_review(account: str):
+    from web.backend.services.resource_review import refresh
+    return {"data":refresh(get_account(account))}
+
+
+def _resource_sizing(account, instance, product, compare):
+    from cloudlens.core.services.resource_review import scope
+    from cloudlens.core.bill_sync import TZ
+    config=get_account(account)
+    if config.provider!="aliyun":
+        raise HTTPException(422,"仅支持阿里云")
+    report=CacheManager().get(scope(config),config.name)
+    if not report or not 1<=(datetime.now(TZ).date()-date.fromisoformat(report["through"])).days<=2:
+        raise HTTPException(409,"请刷新监控")
+    row=next((r for r in report["items"] if r["product"]==product and r["instance"]==instance),None)
+    if not row:
+        raise HTTPException(404,"未找到该账号的资源实例")
+    try:
+        return {"data":compare(config,row,date.fromisoformat(report["through"]))}
+    except Exception:
+        raise HTTPException(502,"暂时无法读取实例规格及报价") from None
+
+
+@router.get("/cost/slb-review")
+def slb_review(account: str, instance: str):
+    from cloudlens.core.services.slb_review import review
+    return _resource_sizing(account, instance, "slb", review)
+
+
+@router.get("/cost/oss-lifecycle")
+def oss_lifecycle(account: str, instance: str):
+    from cloudlens.core.services.oss_lifecycle import inspect_bucket
+    return _resource_sizing(account, instance, "oss", inspect_bucket)
+
+
+@router.get("/cost/eip-pricing")
+def eip_pricing(account: str, instance: str):
+    from cloudlens.core.services.eip_pricing import compare
+    return _resource_sizing(account, instance, "eip", compare)
+
+
+@router.get("/cost/redis-sizing")
+def redis_sizing(account: str, instance: str):
+    from cloudlens.core.services.redis_sizing import compare
+    return _resource_sizing(account, instance, "kvstore", compare)
+
+
+@router.get("/cost/rds-sizing")
+def rds_sizing(account: str, instance: str):
+    from cloudlens.core.services.rds_sizing import compare
+    return _resource_sizing(account, instance, "rds", compare)
+
+
+@router.get("/cost/ecs-sizing")
+def ecs_sizing(account: str, instance: str):
+    from cloudlens.core.services.utilization import cache_type
+    from cloudlens.core.services.ecs_sizing import compare
+    from cloudlens.core.bill_sync import TZ
+    config=get_account(account)
+    if config.provider!="aliyun":
+        raise HTTPException(422,"仅支持阿里云")
+    fleet=CacheManager().get(cache_type(config),config.name)
+    if not fleet or not 0<=(datetime.now(TZ)-datetime.fromisoformat(fleet["checked"])).total_seconds()<=86400:
+        raise HTTPException(409,"请刷新 ECS 扫描")
+    row=next((r for r in fleet["items"] if r["instance_id"]==instance),None)
+    if not row:
+        raise HTTPException(404,"未找到该账号的 ECS 实例")
+    try:
+        return {"data":compare(config,row)}
+    except Exception:
+        raise HTTPException(502,"暂时无法获取 ECS 规格或监控")
+
+
+@router.get("/cost/snapshot-review")
+def snapshot_review(account: str, region: str = Query(pattern=r"^[a-z]{2}-[a-z0-9-]{2,35}$"),
+                    keep: int = Query(2, ge=1, le=1000), days: int = Query(30, ge=1, le=36500)):
+    from cloudlens.core.services.snapshot_policy import scan
+    config = get_account(account)
+    if config.provider != "aliyun":
+        raise HTTPException(422, "仅支持阿里云")
+    try:
+        return {"data": scan(config, region, keep, days)}
+    except Exception:
+        raise HTTPException(502, "快照清单不完整，请核对地域及权限") from None
+
+
+@router.get("/cost/package-review")
+def package_review(account: str):
+    from cloudlens.core.services.package_review import packages
+    config = get_account(account)
+    if config.provider != "aliyun":
+        raise HTTPException(422, "仅支持阿里云")
+    try:
+        return {"data": packages(config)}
+    except Exception:
+        raise HTTPException(502, "资源包清单不完整") from None

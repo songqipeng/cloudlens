@@ -7,6 +7,7 @@
 
 from functools import wraps
 from typing import Callable, Optional, Any
+import inspect
 import hashlib
 import json
 import logging
@@ -31,6 +32,18 @@ def _should_cache_response(result: Any) -> bool:
     return True
 
 
+def _request_key(signature, prefix, include_params, args, kwargs):
+    params = signature.bind(*args, **kwargs).arguments
+    refresh = params.pop("force_refresh", False)
+    account = params.get("account") or params.get("account_name")
+    if include_params:
+        encoded = json.dumps(params, sort_keys=True, default=str).encode()
+        prefix += "_" + hashlib.sha256(encoded).hexdigest()[:24]
+    if len(prefix)>50:
+        prefix=prefix[:17]+"_"+hashlib.sha256(prefix.encode()).hexdigest()[:32]
+    return account, refresh, prefix
+
+
 def cache_response(
     ttl_seconds: int = 3600,
     key_prefix: str = "",
@@ -51,27 +64,15 @@ def cache_response(
             return result
     """
     def decorator(func: Callable) -> Callable:
+        signature = inspect.signature(func)
+
         @wraps(func)
         def wrapper(*args, **kwargs):
             from cloudlens.core.cache import CacheManager
 
-            # 提取account参数（用于缓存隔离）
-            account = kwargs.get('account') or kwargs.get('account_name')
-            force_refresh = kwargs.get('force_refresh', False)
-
-            # 生成缓存键
-            if include_params:
-                # 包含所有参数的哈希
-                param_str = json.dumps({
-                    'args': str(args),
-                    'kwargs': {k: v for k, v in kwargs.items() if k != 'force_refresh'}
-                }, sort_keys=True)
-                param_hash = hashlib.md5(param_str.encode()).hexdigest()[:8]
-                cache_key = f"{key_prefix or func.__name__}_{param_hash}"
-            else:
-                cache_key = key_prefix or func.__name__
-
-            # 初始化缓存管理器
+            account, force_refresh, cache_key = _request_key(
+                signature, key_prefix or func.__name__, include_params, args, kwargs
+            )
             cache_manager = CacheManager(ttl_seconds=ttl_seconds)
 
             # 检查缓存
@@ -128,26 +129,15 @@ def cache_async_response(
             return result
     """
     def decorator(func: Callable) -> Callable:
+        signature = inspect.signature(func)
+
         @wraps(func)
         async def wrapper(*args, **kwargs):
             from cloudlens.core.cache import CacheManager
 
-            # 提取参数
-            account = kwargs.get('account') or kwargs.get('account_name')
-            force_refresh = kwargs.get('force_refresh', False)
-
-            # 生成缓存键
-            if include_params:
-                param_str = json.dumps({
-                    'args': str(args),
-                    'kwargs': {k: v for k, v in kwargs.items() if k != 'force_refresh'}
-                }, sort_keys=True)
-                param_hash = hashlib.md5(param_str.encode()).hexdigest()[:8]
-                cache_key = f"{key_prefix or func.__name__}_{param_hash}"
-            else:
-                cache_key = key_prefix or func.__name__
-
-            # 缓存管理器
+            account, force_refresh, cache_key = _request_key(
+                signature, key_prefix or func.__name__, include_params, args, kwargs
+            )
             cache_manager = CacheManager(ttl_seconds=ttl_seconds)
 
             # 检查缓存
@@ -166,7 +156,7 @@ def cache_async_response(
             result = await func(*args, **kwargs)
 
             # 保存到缓存
-            if account and result is not None:
+            if account and result is not None and _should_cache_response(result):
                 cache_manager.set(
                     resource_type=cache_key,
                     account_name=account,
@@ -244,9 +234,7 @@ class SmartCache:
 
     def invalidate(self, key: str, account: str):
         """使缓存失效"""
-        # 当前CacheManager没有delete方法，这里可以扩展
-        logger.info(f"Cache invalidated: {key} for {account}")
-        # TODO: 实现缓存删除
+        self.cache.clear(resource_type=key, account_name=account)
 
     def get_stats(self) -> dict:
         """获取缓存统计"""

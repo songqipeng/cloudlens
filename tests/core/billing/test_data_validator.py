@@ -91,7 +91,8 @@ class TestBillingDataValidator:
         errors = result.get_issues_by_level(ValidationLevel.ERROR)
         assert any('NEGATIVE_AMOUNT' in issue.code for issue in errors)
 
-    def test_validate_bss_data_invalid_numeric(self):
+    @pytest.mark.parametrize("value", ["invalid_number", "NaN", "Infinity", "-Infinity"])
+    def test_validate_bss_data_invalid_numeric(self, value):
         """测试校验BSS数据（无效数值）"""
         validator = BillingDataValidator()
 
@@ -102,7 +103,7 @@ class TestBillingDataValidator:
                 'InstanceID': 'i-abc123',
                 'ProductCode': 'ecs',
                 'SubscriptionType': 'PayAsYouGo',
-                'PretaxAmount': 'invalid_number',  # 无效数值
+                'PretaxAmount': value,  # 无效数值
             }
         ]
 

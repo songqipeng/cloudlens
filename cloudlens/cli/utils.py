@@ -1,36 +1,5 @@
-# -*- coding: utf-8 -*-
-"""
-CLI工具函数
-"""
-from cloudlens.core.config import CloudAccount
-
-
-def get_provider(account_config: CloudAccount):
-    """获取Provider实例"""
-    if account_config.provider == "aliyun":
-        from cloudlens.providers.aliyun.provider import AliyunProvider
-
-        return AliyunProvider(
-            account_config.name,
-            account_config.access_key_id,
-            account_config.access_key_secret,
-            account_config.region,
-        )
-    elif account_config.provider == "tencent":
-        from cloudlens.providers.tencent.provider import TencentProvider
-
-        return TencentProvider(
-            account_config.name,
-            account_config.access_key_id,
-            account_config.access_key_secret,
-            account_config.region,
-        )
-    else:
-        raise ValueError(
-            f"不支持的云厂商: {account_config.provider}。\n"
-            f"当前支持的厂商: aliyun (阿里云), tencent (腾讯云)\n"
-            f"AWS和火山引擎支持正在开发中。"
-        )
+"""CLI 账号选择与兼容导出。"""
+from cloudlens.core.provider_factory import get_provider as get_provider
 
 
 def smart_resolve_account(cm, ctx_mgr, account_name=None):
@@ -38,13 +7,13 @@ def smart_resolve_account(cm, ctx_mgr, account_name=None):
     if account_name:
         account = cm.get_account(account_name)
         if account:
-            ctx_mgr.set_current_account(account_name)
+            ctx_mgr.set_last_account(account_name)
             return account
         else:
             raise ValueError(f"账号 '{account_name}' 不存在")
 
     # 尝试从上下文获取
-    current = ctx_mgr.get_current_account()
+    current = ctx_mgr.get_last_account()
     if current:
         return cm.get_account(current)
 

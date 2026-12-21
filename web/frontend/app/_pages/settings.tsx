@@ -126,13 +126,14 @@ export default function SettingsPage() {
 
   return (
     <DashboardLayout>
-      <div className="p-6 md:p-8 max-w-[1600px] mx-auto space-y-8">
+      <div className="cl-settings p-6 max-w-[1300px] mx-auto">
         <div>
           <h2 className="text-3xl font-bold tracking-tight text-foreground">{t.settings.title}</h2>
-          <p className="text-muted-foreground mt-1">{t.settings.idleRules.description}</p>
+          <p className="text-muted-foreground mt-1 text-sm">{locale==="zh"?"管理账号规则、通知和个人偏好":"Manage rules, notifications and preferences"}</p>
         </div>
 
-        <Card className="glass">
+        <nav className="cl-panel" aria-label="设置分区">{[t.settings.idleRules.title,t.settings.notifications.title,"AI 模型配置",t.settings.language.title,t.settings.about.title].map((name,i)=><a key={name} href={"#setting-"+i}>{name}</a>)}</nav>
+        <Card id="setting-0" className="glass">
           <CardHeader>
             <CardTitle>{t.settings.idleRules.title}</CardTitle>
             <CardDescription>{t.settings.idleRules.description}</CardDescription>
@@ -185,7 +186,7 @@ export default function SettingsPage() {
         </div>
 
         {/* 通知配置 */}
-        <Card className="glass">
+        <Card id="setting-1" className="glass">
           <CardHeader>
             <CardTitle>{t.settings.notifications.title}</CardTitle>
             <CardDescription>
@@ -326,7 +327,7 @@ export default function SettingsPage() {
         </Card>
 
         {/* LLM API 配置 */}
-        <Card className="glass">
+        <Card id="setting-2" className="glass">
           <CardHeader>
             <CardTitle>AI 模型配置</CardTitle>
             <CardDescription>
@@ -440,7 +441,7 @@ export default function SettingsPage() {
         </Card>
 
         {/* 语言设置 */}
-        <Card className="glass">
+        <Card id="setting-3" className="glass">
           <CardHeader>
             <CardTitle>{t.settings.language.title}</CardTitle>
             <CardDescription>{t.settings.language.description}</CardDescription>
@@ -457,7 +458,7 @@ export default function SettingsPage() {
         </Card>
 
         {/* 关于信息 */}
-        <Card className="glass">
+        <Card id="setting-4" className="glass">
           <CardHeader>
             <CardTitle>{t.settings.about.title}</CardTitle>
             <CardDescription>{t.settings.about.description}</CardDescription>

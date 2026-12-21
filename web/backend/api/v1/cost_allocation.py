@@ -2,6 +2,14 @@
 成本分配API端点
 """
 
+from uuid import uuid4
+from fastapi import Depends
+from web.backend.auth_middleware import get_current_username
+from cloudlens.core.billing.ownership import ensure_history, log_change
+from cloudlens.core.enterprise import transaction
+from pydantic import StrictInt
+from cloudlens.core.billing.ownership import FIELDS, read_rules
+from cloudlens.core.database import DatabaseFactory
 from fastapi import APIRouter, HTTPException, Query
 from typing import Optional, Dict, Any, List
 from pydantic import BaseModel
@@ -51,21 +59,25 @@ class AllocationRuleRequest(BaseModel):
 
 
 # API端点
+def _allocation_account_id(account: Optional[str]) -> Optional[str]:
+    if not account:
+        return None
+    from cloudlens.core.config import ConfigManager
+
+    config = ConfigManager().get_account(account)
+    if not config:
+        raise HTTPException(status_code=404, detail="Account not found")
+    return f"{config.access_key_id[:10]}-{config.name}"
+
+
 @router.get("/rules")
 def list_allocation_rules(
     account: Optional[str] = None,
     enabled_only: bool = Query(False, description="仅返回启用的规则")
 ) -> Dict[str, Any]:
     """获取成本分配规则列表"""
+    account_id = _allocation_account_id(account)
     try:
-        account_id = None
-        if account:
-            from cloudlens.core.config import ConfigManager
-            cm = ConfigManager()
-            account_config = cm.get_account(account)
-            if account_config:
-                account_id = f"{account_config.access_key_id[:10]}-{account}"
-        
         rules = _get_allocation_storage().list_rules(account_id=account_id, enabled_only=enabled_only)
         
         return {
@@ -266,11 +278,15 @@ def execute_allocation(rule_id: str, account: Optional[str] = None) -> Dict[str,
 def list_allocation_results(
     rule_id: Optional[str] = None,
     period: Optional[str] = None,
-    limit: int = Query(100, ge=1, le=1000)
+    limit: int = Query(100, ge=1, le=1000),
+    account: Optional[str] = None,
 ) -> Dict[str, Any]:
     """获取成本分配结果列表"""
+    account_id = _allocation_account_id(account)
     try:
-        results = _get_allocation_storage().list_results(rule_id=rule_id, period=period, limit=limit)
+        results = _get_allocation_storage().list_results(
+            rule_id=rule_id, period=period, limit=limit, account_id=account_id
+        )
         
         return {
             "success": True,
@@ -329,3 +345,70 @@ def get_allocation_result(result_id: str) -> Dict[str, Any]:
 
 
 
+
+
+class SplitTarget(BaseModel):
+    project: str
+    department: str
+    percent: StrictInt
+
+
+class OwnershipRule(BaseModel):
+    field_name: str
+    source_value: str
+    targets: List[SplitTarget]
+
+
+def ownership_store(account):
+    scope = _allocation_account_id(account)
+    if not scope:
+        raise HTTPException(422, "请选择账号")
+    db = DatabaseFactory.create_adapter("mysql")
+    return db, scope, read_rules(db, scope)
+
+
+@router.get("/ownership")
+def ownership(account: str):
+    return {"success": True, "data": ownership_store(account)[2]}
+
+
+@router.post("/ownership")
+def add_ownership(rule: OwnershipRule, account: str, actor=Depends(get_current_username)):
+    rule.source_value = rule.source_value.strip()
+    if rule.field_name not in FIELDS or not 1 <= len(rule.source_value) <= 255:
+        raise HTTPException(422, "无效的匹配条件")
+    targets = []
+    seen = set()
+    for target in rule.targets:
+        pair = target.project.strip(), target.department.strip()
+        if pair in seen or target.percent <= 0 or any(not n or len(n)>100 or n=="未分配" for n in pair):
+            raise HTTPException(422, "请检查分摊对象和比例")
+        seen.add(pair)
+        targets.append(dict(project=pair[0], department=pair[1], percent=target.percent))
+    if sum(t["percent"] for t in targets) != 100:
+        raise HTTPException(422, "比例合计必须为 100%")
+    db, scope, _ = ownership_store(account)
+    uid = uuid4().hex
+    ensure_history(db)
+    with transaction(db):
+        db.execute("""INSERT INTO billing_ownership (id,scope,field_name,source_value,targets)
+            VALUES (%s,%s,%s,%s,%s) ON DUPLICATE KEY UPDATE id=id""",
+            (uid, scope, rule.field_name, rule.source_value, json.dumps(targets)))
+        if not db.query_one("SELECT id FROM billing_ownership WHERE id=%s AND scope=%s", (uid, scope)):
+            raise HTTPException(409, "已有相同条件")
+        log_change(db,scope,actor,"add",dict(id=uid,field_name=rule.field_name,source_value=rule.source_value,targets=targets))
+    return {"success": True, "data": uid}
+
+
+@router.delete("/ownership/{uid}")
+def remove_ownership(uid: str, account: str, actor=Depends(get_current_username)):
+    db, scope, _ = ownership_store(account)
+    ensure_history(db)
+    with transaction(db):
+        row=db.query_one("SELECT id,field_name,source_value,targets FROM billing_ownership WHERE scope=%s AND id=%s FOR UPDATE",(scope,uid))
+        if row:
+            if isinstance(row["targets"],str):
+                row["targets"]=json.loads(row["targets"])
+            log_change(db,scope,actor,"remove",row)
+            db.execute("DELETE FROM billing_ownership WHERE scope=%s AND id=%s", (scope, uid))
+    return {"success": True}

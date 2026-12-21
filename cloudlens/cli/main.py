@@ -75,5 +75,53 @@ def dash_alias():
     ctx.invoke(dashboard)
 
 
+
+def report_data(account):
+    from cloudlens.core.config import ConfigManager
+    from cloudlens.core.provider_factory import get_provider
+    config=ConfigManager().get_account(account)
+    if not config:
+        raise click.ClickException("账号不存在")
+    provider=get_provider(config)
+    return provider, dict(ecs=provider.list_instances(),rds=provider.list_rds(),redis=provider.list_redis(),eip=provider.list_eip())
+
+
+@cli.group()
+def report():
+    """导出资源清单。"""
+
+
+@report.command("generate")
+@click.option("--account",required=True)
+@click.option("--format",type=click.Choice(["excel","html"]),required=True)
+@click.option("--output",required=True)
+def generate_report(account,format,output):
+    from cloudlens.core.report_generator import ReportGenerator
+    _,data=report_data(account)
+    if format=="excel":
+        ReportGenerator.generate_excel(account,data,output)
+        click.echo("Excel report saved: "+output)
+    else:
+        ReportGenerator.save_html(ReportGenerator.generate_html(account,data),output)
+        click.echo("HTML report saved: "+output)
+
+
+@cli.group()
+def topology():
+    """导出资源拓扑。"""
+
+
+@topology.command("generate")
+@click.option("--account",required=True)
+@click.option("--output",required=True)
+def generate_topology(account,output):
+    from cloudlens.core.topology_generator import TopologyGenerator
+    provider,data=report_data(account)
+    text=TopologyGenerator.generate_markdown_report(account,data["ecs"],provider.list_vpcs(),data["rds"],data["redis"],data["eip"])
+    with open(output,"w",encoding="utf-8") as stream:
+        stream.write(text)
+    click.echo("Topology saved: "+output)
+
+
 if __name__ == '__main__':
     cli()

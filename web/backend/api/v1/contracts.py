@@ -8,11 +8,12 @@ from typing import Any, Dict, Optional
 
 from pathlib import Path
 
-from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from web.backend.api_base import handle_api_error
+from web.backend.auth_middleware import get_current_username
 from cloudlens.core.config import ConfigManager
 from cloudlens.core.framework_contract import (
     FrameworkContractStore,
@@ -101,19 +102,49 @@ def get_contract(contract_id: str):
 async def parse_contract_pdf(
     account: str = Form(...),
     file: UploadFile = File(...),
+    preview: bool = Form(False),
+    renewals: bool = Form(False),
 ):
     """上传 PDF → 解析预填 → 保存为 draft（需再调用 publish 确认）"""
     try:
         account_name = _require_account(account)
         if not file.filename or not file.filename.lower().endswith(".pdf"):
             raise HTTPException(status_code=400, detail="请上传 PDF 文件")
-        raw = await file.read()
+        raw = await file.read(25 * 1024 * 1024 + 1)
         if not raw:
             raise HTTPException(status_code=400, detail="空文件")
         if len(raw) > 25 * 1024 * 1024:
             raise HTTPException(status_code=400, detail="PDF 超过 25MB")
 
-        parsed = parse_framework_contract_pdf(raw)
+        from starlette.concurrency import run_in_threadpool
+
+        parsed = await run_in_threadpool(parse_framework_contract_pdf, raw)
+        if preview:
+            from cloudlens.core.framework_contract.terms import mixed_orders
+            from cloudlens.core.database import DatabaseFactory
+            from cloudlens.core.framework_contract.terms import preview_charges
+
+            config = ConfigManager().get_account(account_name)
+            scope = f"{config.access_key_id[:10]}-{config.name}"
+            db = DatabaseFactory.create_adapter("mysql")
+            if renewals is True:
+                from cloudlens.core.cache import CacheManager
+                from cloudlens.core.services.renewals import report_with_parts
+                from cloudlens.core.services.utilization import cache_type
+
+                fleet = await run_in_threadpool(CacheManager(ttl_seconds=86400).get,
+                                               resource_type=cache_type(config), account_name=account_name)
+                if not fleet:
+                    raise HTTPException(status_code=409, detail="请先刷新 ECS 扫描")
+                rows = await run_in_threadpool(report_with_parts, db, config, fleet, [parsed])
+                return {"success": True, "data": {"rows": rows, "checked": fleet["checked"]}}
+            charges = await run_in_threadpool(preview_charges, db, scope, parsed)
+            mixed = await run_in_threadpool(mixed_orders, db, scope, parsed)
+            return {"success": True, "data": {
+                "rules": parsed["rules"], "warnings": parsed["warnings"], "charges": charges, "mixed": mixed,
+                "start": max(parsed.get("effective_from") or "", parsed["rules"].get("pricing_from") or ""),
+                "end": parsed.get("effective_to"),
+            }}
         store = FrameworkContractStore()
         draft = store.create_draft_from_parse(
             account_name=account_name,
@@ -262,3 +293,145 @@ def delete_contract(contract_id: str):
         return {"success": True}
     except Exception as e:
         raise handle_api_error(e, "delete_contract")
+
+
+@router.get("/contracts/billing/parts")
+def subscription_parts(account: str, day: str, instance: str):
+    """Read one instance's subscription items without replacing synchronized daily totals."""
+    from datetime import date
+    from cloudlens.core.bill_fetcher import BillFetcher
+    from cloudlens.core.database import DatabaseFactory
+
+    try:
+        stamp = date.fromisoformat(day).isoformat()
+    except ValueError:
+        raise HTTPException(422, "账单日期无效")
+    if not account or not instance:
+        raise HTTPException(422, "请指定账号和实例")
+    config = ConfigManager().get_account(_require_account(account))
+    scope = f"{config.access_key_id[:10]}-{config.name}"
+    db = DatabaseFactory.create_adapter("mysql")
+    if not db.query_one(
+        """SELECT 1 FROM bill_items WHERE account_id=%s AND billing_date=%s AND instance_id=%s
+        AND subscription_type='Subscription' AND currency='CNY' LIMIT 1""", (scope,stamp,instance)
+    ):
+        raise HTTPException(404, "未找到对应的订阅账单")
+    try:
+        records = BillFetcher(config.access_key_id,config.access_key_secret).fetch_instance_bill(
+            stamp[:7],billing_date=stamp,granularity="DAILY",strict=True,subscription_items=True,page_size=100)
+    except Exception:
+        raise HTTPException(502, "无法获取完整分项账单")
+    parts = [
+        {"item":r.get("BillingItem"), "spec":r.get("InstanceSpec"),
+         "gross":r["PretaxGrossAmount"],"amount":r["PretaxAmount"]}
+        for r in records if r.get("InstanceID")==instance and r.get("Currency")=="CNY"
+        and r.get("SubscriptionType")=="Subscription" and r.get("PretaxGrossAmount") is not None
+        and r.get("PretaxAmount") is not None
+    ]
+    if not parts:
+        raise HTTPException(404,"云端未返回分项")
+    return {"success":True,"data":parts}
+
+
+@router.post("/contracts/billing/renewal-parts")
+def refresh_renewal_parts(account: str = Form(...), checked: str = Form(...)):
+    """Read only the latest order days for the current ECS scan."""
+    from cloudlens.core.cache import CacheManager
+    from cloudlens.core.services.renewals import report_with_parts
+    from cloudlens.core.services.utilization import cache_type
+
+    if not account.strip():
+        raise HTTPException(422, "请指定账号")
+    config = ConfigManager().get_account(_require_account(account))
+    if config.provider != "aliyun":
+        raise HTTPException(422, "仅支持阿里云 ECS")
+    fleet = CacheManager().get(resource_type=cache_type(config), account_name=config.name)
+    if not fleet or fleet.get("checked") != checked:
+        raise HTTPException(409, "扫描已更新或过期，请刷新驾驶舱")
+    store = FrameworkContractStore()
+    active = [c for c in store.list_contracts(config.name) if c["status"] == "active"]
+    from cloudlens.core.services.renewal_history import basis
+    from cloudlens.core.services.renewal_watch import ensure_watch, watch_key
+
+    ensure_watch(store.db)
+    active, meta = basis(store.db, watch_key(config), active)
+    rows = report_with_parts(store.db, config, fleet, active, refresh=True)
+    return {"success": True, "data": {"rows": rows, "checked": checked}}
+
+
+def _watch_context(account):
+    from cloudlens.core.services.renewal_watch import ensure_watch, watch_key
+
+    if not account.strip():
+        raise HTTPException(422, "请指定账号")
+    config = ConfigManager().get_account(_require_account(account))
+    if config.provider != "aliyun":
+        raise HTTPException(422, "仅支持阿里云 ECS")
+    db = FrameworkContractStore().db
+    ensure_watch(db)
+    return db, config, watch_key(config)
+
+
+@router.get("/contracts/watch/history")
+def renewal_history(account: str):
+    from cloudlens.core.services.renewal_history import history
+    db, _, scope = _watch_context(account)
+    return {"success": True, "data": history(db, scope)}
+
+
+@router.post("/contracts/watch/version")
+def select_watch_version(account: str = Form(...), expected: str = Form(...),
+                         version: str = Form(...), file: Optional[UploadFile] = File(None),
+                         actor: str = Depends(get_current_username)):
+    from datetime import datetime
+    from cloudlens.core.bill_sync import TZ
+    from cloudlens.core.services.renewal_history import switch
+    from cloudlens.core.services.renewal_watch import run_account, status
+
+    db, config, _ = _watch_context(account)
+    if status(db, config)["state"] == "disabled":
+        raise HTTPException(409, "请先开启每日账单同步")
+    raw = None
+    if version == "upload":
+        if not file or not (file.filename or "").lower().endswith(".pdf"):
+            raise HTTPException(422, "请选择合同 PDF")
+        raw = file.file.read(25 * 1024 * 1024 + 1)
+        if not raw or len(raw) > 25 * 1024 * 1024:
+            raise HTTPException(422, "PDF 为空或超过 25MB")
+    elif version != "active" and (len(version) != 64 or any(c not in "0123456789abcdef" for c in version)):
+        raise HTTPException(422, "无效的巡检版本")
+    try:
+        switch(db, config, version, expected, actor, raw, file.filename if file else None)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    try:
+        run_account(db, config, datetime.now(TZ))
+    except Exception as exc:
+        logger.warning("巡检版本已切换，重新巡检失败: %s", type(exc).__name__)
+    return {"success": True, "data": status(db, config)}
+
+
+class WatchNote(BaseModel):
+    run: int
+    instance: str = Field(min_length=1, max_length=200)
+    kind: str = Field(min_length=1, max_length=40)
+    state: str
+    note: str = Field(min_length=1, max_length=500)
+
+
+@router.post("/contracts/watch/notes")
+def record_watch_note(account: str, body: WatchNote, actor: str = Depends(get_current_username)):
+    from cloudlens.core.services.renewal_history import add_note
+
+    db, config, scope = _watch_context(account)
+    try:
+        add_note(db, scope, body.run, body.instance, body.kind, body.state, body.note, actor)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    from cloudlens.core.services.renewal_watch import status
+
+    try:
+        return {"success": True, "data": status(db, config)}
+    except Exception:
+        logger.warning("处理记录已保存，未能刷新巡检状态", exc_info=True)
+        return {"success": True}

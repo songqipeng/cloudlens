@@ -5,8 +5,8 @@ from web.backend.api_base import handle_api_error
 from cloudlens.core.config import ConfigManager
 from cloudlens.core.cache import CacheManager
 from web.backend.i18n import get_locale_from_request, get_translation, Locale
-from web.backend.api_resources import _get_cost_map, _estimate_monthly_cost_from_spec
-from web.backend.api_dashboards import _get_provider_for_account
+from web.backend.services.resource_cost import _get_cost_map, _estimate_monthly_cost_from_spec
+from web.backend.api.dependencies import get_provider_for_account as _get_provider_for_account
 
 logger = logging.getLogger(__name__)
 
@@ -114,7 +114,16 @@ def get_savings_opportunities(
             raise HTTPException(status_code=404, detail=f"账号不存在: {account_name}")
 
         cache_manager = CacheManager(ttl_seconds=1800)
-        cache_key_extra = f"{billing_cycle or 'latest'}:legacy{int(include_legacy)}"
+        from cloudlens.core.framework_contract.store import FrameworkContractStore
+        from hashlib import sha256
+        import json
+
+        active = FrameworkContractStore().get_active_for_period(account_name, billing_cycle)
+        # resource_type is limited to 50 characters including the prefix.
+        from cloudlens.core.services.utilization import cache_type
+        fleet = cache_manager.get(resource_type=cache_type(account_config), account_name=account_name)
+        key_data = json.dumps(["sizing-v2", active, billing_cycle, include_legacy, (fleet or {}).get("checked")], sort_keys=True, default=str)
+        cache_key_extra = sha256(key_data.encode()).hexdigest()[:24]
         if not force_refresh:
             cached = cache_manager.get(
                 resource_type=f"savings_opportunities:{cache_key_extra}",
@@ -242,16 +251,16 @@ def get_savings_report(
 def _fetch_all_instances(account_config) -> List[Any]:
     """并发获取所有区域的实例"""
     from cloudlens.core.services.analysis_service import AnalysisService
-    from cloudlens.providers.aliyun.provider import AliyunProvider
+    from cloudlens.core.provider_factory import get_provider
     import concurrent.futures
 
     instances = []
     try:
-        all_regions = AnalysisService._get_all_regions(account_config.access_key_id, account_config.access_key_secret)
+        all_regions = AnalysisService.regions_for(account_config)
         
         def fetch_region_instances(region):
             try:
-                rp = AliyunProvider(account_config.name, account_config.access_key_id, account_config.access_key_secret, region)
+                rp = get_provider(account_config, region)
                 if rp.check_instances_count() > 0:
                     return rp.list_instances()
             except: pass
@@ -269,7 +278,7 @@ def _fetch_all_instances(account_config) -> List[Any]:
 
 def _analyze_idle_with_metrics(instances, account_config) -> List[Dict]:
     """使用 CloudMonitor 分析闲置实例 (CPU < 5%)"""
-    from cloudlens.providers.aliyun.provider import AliyunProvider
+    from cloudlens.core.provider_factory import get_provider
     import concurrent.futures
     
     idle_instances = []
@@ -294,7 +303,7 @@ def _analyze_idle_with_metrics(instances, account_config) -> List[Dict]:
             spec = inst.spec if hasattr(inst, 'spec') else inst.get('spec')
             
             # 使用 AliyunProvider 获取 Monitor Client
-            rp = AliyunProvider(account_config.name, account_config.access_key_id, account_config.access_key_secret, region)
+            rp = get_provider(account_config, region)
             monitor = rp.get_monitor_client()
             
             # 获取过去 7 天指标
@@ -441,14 +450,14 @@ def get_optimization_suggestions(
                 eips = eips_cache
             else:
                 from cloudlens.core.services.analysis_service import AnalysisService
-                all_regions = AnalysisService._get_all_regions(account_config.access_key_id, account_config.access_key_secret)
+                all_regions = AnalysisService.regions_for(account_config)
                 
-                from cloudlens.providers.aliyun.provider import AliyunProvider
+                from cloudlens.core.provider_factory import get_provider
                 import concurrent.futures
                 
                 def fetch_region_eips(region):
                     try:
-                        rp = AliyunProvider(account_config.name, account_config.access_key_id, account_config.access_key_secret, region)
+                        rp = get_provider(account_config, region)
                         return rp.list_eip()
                     except: pass
                     return []

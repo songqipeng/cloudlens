@@ -1,5 +1,40 @@
 # 账单数据自动获取指南
 
+## Web 后端每日对账
+
+Web 后端启动时和之后每 15 分钟检查一次。上海时间 08:00 起执行当天尚未成功的任务，停机后重新启动会补缺。只读取阿里云账单，预警显示在应用内。无需叠加下文的定时脚本。
+
+旧库若缺少 `bill_items.line_no`，先备份并执行一次 [明细迁移](../migrations/add_bill_line_no.sql)。新库已包含行号。确保已执行 [异常表迁移](../migrations/add_anomaly_table.sql)。后端自动创建调度、核验和处理记录表。
+
+### 启用或暂停单个账号
+
+在项目根目录执行以下命令。将 `cf` 换成目标账号，将 `enabled` 改为 0 可暂停。设置保存在本地数据库中，其他账号默认关闭。
+
+```bash
+docker exec -i cloudlens-backend-dev python - <<'PY'
+from cloudlens.core.bill_sync import ensure_schedule
+from cloudlens.core.database import DatabaseFactory
+from web.backend.api.dependencies import get_account
+
+account = get_account("cf")
+enabled = 1
+db = DatabaseFactory.create_adapter("mysql")
+ensure_schedule(db)
+key = f"{account.access_key_id[:10]}-{account.name}"
+db.execute("""INSERT INTO bill_sync_schedule(account_id,enabled) VALUES (%s,%s)
+              ON DUPLICATE KEY UPDATE enabled=VALUES(enabled)""", (key, enabled))
+PY
+```
+
+### 如何判断数据可用
+
+- **成本归因**显示已核对天数和最新日期。每日回查最近 3 个已结束的账单日，并按本地历史起点补缺。无历史时从最近 37 天开始。每轮上限 60 天，每天最多尝试 3 次。空响应、分页不完整、日期不符、条数或税前总额不符都留待重试。若云端有效记录变少，保留原数据并报告差异，需检查后再处理。
+- **成本总览**展示近 30 天异常。已核对的人民币账单前 7 日均值为正且当日费用比均值增加至少 30% 和 100 元时提示。展开可确认、记录处理结果或重新打开。点击当天明细，按产品、地域、实例及订阅类型查看增量最大的 10 项。新增账单不一定意味着新增资源。
+- **预算管理**按已结束账单日的日均支出乘以周期天数预测，结束日不计入周期。账单日期不全或已启用同步但核验不完整时暂停预测。服务按产品名匹配，标签按包含文本匹配。达到阈值或预计超支时可查看主要支出产品的降本建议。
+- **治理清单**需人工登记实际操作。系统对比同一实例执行日前后各 7 个账单日，排除执行日。缺少实例费用时不按零计算。费用减少额等于前期减后期，负数代表上涨。同一实例对比窗口重叠时从汇总中排除。预估年省与账单差额口径不同，后者仍受用量、订购与续费影响。
+
+以下内容介绍独立命令行工具。
+
 > 📅 创建时间: 2025-12-15  
 > ✨ 功能: 通过阿里云BSS OpenAPI自动获取账单数据，无需手动下载  
 > 🎯 目标: 实现账单数据的自动化、定时获取

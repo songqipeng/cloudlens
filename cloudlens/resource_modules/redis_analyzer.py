@@ -138,72 +138,23 @@ class RedisAnalyzer(BaseResourceAnalyzer):
 
     def get_metrics(self, region: str, instance_id: str, days: int = 14):
         """获取Redis实例的监控数据 (BaseResourceAnalyzer接口)"""
-        return self.get_redis_metrics(region, instance_id)
+        return self.get_redis_metrics(region, instance_id, days)
 
-    def get_redis_metrics(self, region_id, instance_id):
-        """获取Redis实例的监控数据"""
-        client = AcsClient(self.access_key_id, self.access_key_secret, region_id)
-        end_time = int(round(time.time() * 1000))
-        start_time = end_time - 14 * 24 * 60 * 60 * 1000  # 14天前
+    def get_redis_metrics(self, region_id, instance_id, days=14):
+        from cloudlens.core.config import CloudAccount
+        from cloudlens.core.monitor import CloudMonitor
 
-        # Redis监控指标（使用正确的指标名称）
-        metrics = {
-            "CpuUsage": "CPU利用率",
-            "MemoryUsage": "内存利用率",
-            "ConnectionUsage": "连接数使用率",
-            "IntranetIn": "内网入流量",
-            "IntranetOut": "内网出流量",
-            "UsedMemory": "已使用内存",
-        }
-
+        config = CloudAccount("redis-analysis", "aliyun", self.access_key_id, self.access_key_secret, region_id)
+        fields = {"CpuUsage":"CPU利用率", "MemoryUsage":"内存利用率", "ConnectionUsage":"连接数使用率",
+                  "IntranetIn":"内网入流量", "IntranetOut":"内网出流量", "IntranetInRatio":"入带宽占用",
+                  "IntranetOutRatio":"出带宽占用", "UsedQPS":"每秒查询数", "UsedMemory":"已使用内存"}
+        stats = CloudMonitor(config)._metrics(instance_id, days, "acs_kvstore", fields)
         result = {}
-
-        for metric_name, display_name in metrics.items():
-            try:
-                request = CommonRequest()
-                request.set_domain(f"cms.{region_id}.aliyuncs.com")
-                request.set_method("POST")
-                request.set_version("2019-01-01")
-                request.set_action_name("DescribeMetricData")
-                request.add_query_param("RegionId", region_id)
-                request.add_query_param("Namespace", "acs_kvstore")
-                request.add_query_param("MetricName", metric_name)
-                request.add_query_param("StartTime", start_time)
-                request.add_query_param("EndTime", end_time)
-                request.add_query_param("Period", "86400")  # 1天聚合
-                request.add_query_param("Dimensions", f'[{{"instanceId":"{instance_id}"}}]')
-
-                response = client.do_action_with_exception(request)
-                data = json.loads(response)
-
-                if "Datapoints" in data and data["Datapoints"]:
-                    if isinstance(data["Datapoints"], str):
-                        dps = json.loads(data["Datapoints"])
-                    else:
-                        dps = data["Datapoints"]
-
-                    if dps and len(dps) > 0:
-                        # 计算所有数据点的平均值
-                        total = 0
-                        count = 0
-                        for dp in dps:
-                            if "Average" in dp and dp["Average"] is not None:
-                                total += float(dp["Average"])
-                                count += 1
-
-                        if count > 0:
-                            result[display_name] = total / count
-                        else:
-                            result[display_name] = 0
-                    else:
-                        result[display_name] = 0
-                else:
-                    result[display_name] = 0
-            except Exception as e:
-                result[display_name] = 0
-
-            time.sleep(0.1)  # 避免API限流
-
+        for label in fields.values():
+            if stats[label + "_status"] == "complete":
+                unit = 1024 if label in ("内网入流量", "内网出流量") else 1
+                result[label] = stats["avg_" + label] / unit
+                result[label + "峰值"] = stats["max_" + label] / unit
         return result
 
     def save_redis_data(self, instances_data, monitoring_data):
@@ -262,85 +213,19 @@ class RedisAnalyzer(BaseResourceAnalyzer):
         return self.get_optimization_suggestion(metrics, instance.get("InstanceClass", ""))
 
     def is_redis_idle(self, metrics):
-        """判断Redis实例是否闲置"""
-        # Redis闲置判断标准（或关系）
-        cpu_util = metrics.get("CPU利用率", 0)
-        memory_util = metrics.get("内存利用率", 0)
-        connection_usage = metrics.get("连接数使用率", 0)
-        intranet_in = metrics.get("内网入流量", 0)
-        intranet_out = metrics.get("内网出流量", 0)
-        used_memory = metrics.get("已使用内存", 0)
-
-        # 闲置条件（满足任一即判定为闲置）
-        idle_conditions = [
-            cpu_util < 10,  # CPU利用率低于10%
-            memory_util < 20,  # 内存利用率低于20%
-            connection_usage < 20,  # 连接数使用率低于20%
-            intranet_in < 100,  # 内网入流量低于100KB/s
-            intranet_out < 100,  # 内网出流量低于100KB/s
-            used_memory < 10000000,  # 已使用内存低于10MB
-        ]
-
-        return any(idle_conditions)
+        """Missing data or observed requests preclude an idle classification."""
+        limits = {"CPU利用率":10, "CPU利用率峰值":30, "内存利用率峰值":60, "连接数使用率峰值":20,
+                  "入带宽占用峰值":20, "出带宽占用峰值":20, "内网入流量峰值":100, "内网出流量峰值":100}
+        return (metrics.get("每秒查询数峰值") == 0 and metrics.get("已使用内存") is not None
+                and all(metrics.get(k) is not None and 0 <= metrics[k] < limit for k, limit in limits.items()))
 
     def get_idle_reason(self, metrics):
-        """获取闲置原因"""
-        reasons = []
-
-        cpu_util = metrics.get("CPU利用率", 0)
-        memory_util = metrics.get("内存利用率", 0)
-        connection_usage = metrics.get("连接数使用率", 0)
-        intranet_in = metrics.get("内网入流量", 0)
-        intranet_out = metrics.get("内网出流量", 0)
-        used_memory = metrics.get("已使用内存", 0)
-
-        if cpu_util < 10:
-            reasons.append(f"CPU利用率({cpu_util:.1f}%) < 10%")
-        if memory_util < 20:
-            reasons.append(f"内存利用率({memory_util:.1f}%) < 20%")
-        if connection_usage < 20:
-            reasons.append(f"连接数使用率({connection_usage:.1f}%) < 20%")
-        if intranet_in < 100:
-            reasons.append(f"内网入流量({intranet_in:.0f}KB/s) < 100KB/s")
-        if intranet_out < 100:
-            reasons.append(f"内网出流量({intranet_out:.0f}KB/s) < 100KB/s")
-        if used_memory < 10000000:
-            reasons.append(f"已使用内存({used_memory/1024/1024:.1f}MB) < 10MB")
-
-        return "; ".join(reasons)
+        return "未观测到请求，CPU、内存、连接和双向带宽均低于筛查阈值" if self.is_redis_idle(metrics) else ""
 
     def get_optimization_suggestion(self, metrics, instance_class):
-        """获取优化建议"""
-        suggestions = []
-
-        cpu_util = metrics.get("CPU利用率", 0)
-        memory_util = metrics.get("内存利用率", 0)
-        connection_usage = metrics.get("连接数使用率", 0)
-        qps = metrics.get("每秒查询数", 0)
-        hit_rate = metrics.get("命中率", 0)
-        connected_clients = metrics.get("连接客户端数", 0)
-        instantaneous_ops = metrics.get("瞬时每秒操作数", 0)
-
-        if cpu_util < 10 and memory_util < 20:
-            suggestions.append("建议降配实例规格")
-        elif cpu_util < 10:
-            suggestions.append("建议降配CPU规格")
-        elif memory_util < 20:
-            suggestions.append("建议降配内存规格")
-
-        if connection_usage < 20:
-            suggestions.append("建议减少最大连接数")
-
-        if qps < 100 and instantaneous_ops < 50:
-            suggestions.append("建议使用更小的实例类型")
-
-        if hit_rate < 50:
-            suggestions.append("建议优化缓存策略")
-
-        if connected_clients < 10:
-            suggestions.append("建议检查客户端连接")
-
-        return "; ".join(suggestions) if suggestions else "建议保持当前配置"
+        if not self.is_redis_idle(metrics):
+            return "当前负载或监控覆盖不满足筛查条件，暂不建议变更"
+        return "复核业务依赖、主从切换及历史流量峰值，再测算候选规格"
 
     def get_monthly_cost(self, instance_id, instance_class, region):
         """获取Redis实例月成本（简化版本，实际需要调用BSS API）"""
@@ -363,13 +248,13 @@ class RedisAnalyzer(BaseResourceAnalyzer):
 
     def analyze(self, regions=None, days=14):
         """分析资源 (BaseResourceAnalyzer接口)"""
-        return self.analyze_redis_resources()
+        return self.analyze_redis_resources(regions, days)
 
     def generate_report(self, idle_instances):
         """生成报告 (BaseResourceAnalyzer接口)"""
         self.generate_redis_report(idle_instances)
 
-    def analyze_redis_resources(self):
+    def analyze_redis_resources(self, regions=None, days=14):
         """分析Redis资源"""
         self.logger.info("开始Redis资源分析...")
 
@@ -377,7 +262,7 @@ class RedisAnalyzer(BaseResourceAnalyzer):
         self.init_database()
 
         # 获取所有区域
-        regions = self.get_all_regions()
+        regions = self.get_all_regions() if regions is None else regions
         self.logger.info(f"获取到 {len(regions)} 个区域")
 
         # 并发获取所有区域的实例
@@ -419,7 +304,7 @@ class RedisAnalyzer(BaseResourceAnalyzer):
             region = instance["Region"]
 
             try:
-                metrics = self.get_redis_metrics(region, instance_id)
+                metrics = self.get_redis_metrics(region, instance_id, days)
                 return {"success": True, "instance_id": instance_id, "metrics": metrics}
             except Exception as e:
                 error = ErrorHandler.handle_api_error(e, "Redis", region, instance_id)
@@ -616,7 +501,7 @@ class RedisAnalyzer(BaseResourceAnalyzer):
         </table>
         
         <div class="footer">
-            <p>📋 闲置判断标准: CPU利用率 < 10% 或 内存利用率 < 20% 或 连接数使用率 < 20% 或 内网入流量 < 100KB/s 或 内网出流量 < 100KB/s 或 已使用内存 < 10MB</p>
+            <p>📋 闲置判断标准: 完整监控期内无请求且 CPU、内存、连接和双向带宽均处于低负载</p>
             <p>💡 建议: 根据优化建议进行资源配置调整，预计可节省成本30-50%</p>
         </div>
     </div>

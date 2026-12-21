@@ -635,17 +635,12 @@ class SLBAnalyzer(BaseResourceAnalyzer):
                         ]
                         if values:
                             result[display_name] = sum(values) / len(values)
-                        else:
-                            result[display_name] = 0
-                    else:
-                        result[display_name] = 0
-                else:
-                    result[display_name] = 0
-
             except Exception as e:
                 self.logger.info(f"    ⚠️  指标 {metric_name} 获取失败 ({lb_type}): {e}")
-                result[display_name] = 0
+                continue
 
+        if "入流量" not in result or "出流量" not in result:
+            return result
         # 计算流量总和（MB）
         traffic_in = result.get("入流量", 0)
         traffic_out = result.get("出流量", 0)
@@ -664,6 +659,8 @@ class SLBAnalyzer(BaseResourceAnalyzer):
 
     def is_slb_idle(self, instance, metrics, thresholds=None):
         """判断SLB实例是否闲置"""
+        if any(metrics.get(k) is None for k in ("活跃连接数", "新建连接数", "总流量(MB)")):
+            return False, []
         if thresholds is None:
             thresholds = {
                 "backend_server_count": 0,
@@ -708,6 +705,8 @@ class SLBAnalyzer(BaseResourceAnalyzer):
 
     def get_optimization_suggestion(self, instance, metrics):
         """获取优化建议"""
+        if any(metrics.get(k) is None for k in ("活跃连接数", "新建连接数", "总流量(MB)")):
+            return "监控样本不足，暂不建议变更"
         suggestions = []
 
         backend_count = instance.get("BackendServerCount", 0)

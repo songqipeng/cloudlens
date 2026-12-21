@@ -1,20 +1,18 @@
 import logging
-from abc import ABC
 from datetime import datetime
 from typing import Dict, List
 
 from tencentcloud.cdb.v20170320 import cdb_client
-from tencentcloud.cdb.v20170320 from cloudlens import models as cdb_models
+from tencentcloud.cdb.v20170320 import models as cdb_models
 from tencentcloud.common import credential
 from tencentcloud.common.profile.client_profile import ClientProfile
 from tencentcloud.common.profile.http_profile import HttpProfile
 from tencentcloud.cvm.v20170312 import cvm_client
-from tencentcloud.cvm.v20170312 from cloudlens import models as cvm_models
-from tencentcloud.vpc.v20170312 from cloudlens import models as vpc_models
+from tencentcloud.cvm.v20170312 import models as cvm_models
+from tencentcloud.vpc.v20170312 import models as vpc_models
 from tencentcloud.vpc.v20170312 import vpc_client
 
 from cloudlens.core.provider import BaseProvider
-from cloudlens.core.security import PermissionGuard
 from cloudlens.models.resource import ResourceStatus, ResourceType, UnifiedResource
 
 logger = logging.getLogger("TencentProvider")
@@ -52,6 +50,11 @@ class TencentProvider(BaseProvider):
         clientProfile = ClientProfile()
         clientProfile.httpProfile = httpProfile
         return cdb_client.CdbClient(cred, self.region, clientProfile)
+
+    def check_instances_count(self) -> int:
+        request = cvm_models.DescribeInstancesRequest()
+        request.Limit = 1
+        return self._get_cvm_client().DescribeInstances(request).TotalCount
 
     def list_instances(self) -> List[UnifiedResource]:
         """列出CVM实例"""
@@ -170,7 +173,7 @@ class TencentProvider(BaseProvider):
 
     def list_redis(self) -> List[UnifiedResource]:
         """列出Redis实例"""
-        from tencentcloud.redis.v20180412 from cloudlens import models as redis_models
+        from tencentcloud.redis.v20180412 import models as redis_models
         from tencentcloud.redis.v20180412 import redis_client
 
         resources = []
@@ -241,7 +244,7 @@ class TencentProvider(BaseProvider):
         try:
             from datetime import datetime
 
-            from tencentcloud.monitor.v20180724 from cloudlens import models as monitor_models
+            from tencentcloud.monitor.v20180724 import models as monitor_models
             from tencentcloud.monitor.v20180724 import monitor_client
 
             cred = self._get_credential()
@@ -282,9 +285,7 @@ class TencentProvider(BaseProvider):
         result = {"user_info": {}, "permissions": [], "high_risk_permissions": [], "warnings": []}
 
         try:
-            from tencentcloud.cam.v20190116 import cam_client
-            from tencentcloud.cam.v20190116 from cloudlens import models as cam_models
-            from tencentcloud.sts.v20180813 from cloudlens import models as sts_models
+            from tencentcloud.sts.v20180813 import models as sts_models
             from tencentcloud.sts.v20180813 import sts_client
 
             # 1. 获取当前身份信息

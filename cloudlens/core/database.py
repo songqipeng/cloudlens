@@ -5,19 +5,23 @@
 提供统一的MySQL数据库操作接口
 """
 
-import os
+import hashlib
 import json
-from abc import ABC, abstractmethod
-from typing import Any, Dict, List, Optional, Tuple
-from pathlib import Path
-from datetime import datetime
 import logging
+import os
+import threading
+from abc import ABC, abstractmethod
+from contextlib import contextmanager
+from typing import Any, Dict, List, Optional, Tuple
+
+from cloudlens.runtime_config import mysql_config
 
 logger = logging.getLogger(__name__)
 
 try:
     import mysql.connector
-    from mysql.connector import pooling, Error as MySQLError
+    from mysql.connector import Error as MySQLError
+    from mysql.connector import pooling
     MYSQL_AVAILABLE = True
 except ImportError:
     MYSQL_AVAILABLE = False
@@ -126,11 +130,22 @@ class MySQLAdapter(DatabaseAdapter):
         self.pool = None
         self.pool_size = config.get('pool_size', 20)  # 增大到20，支持更多并发
         self.pool_reset_session = config.get('pool_reset_session', True)
-        self.conn = None
-    
+        self._local = threading.local()
+        self._pool_lock = threading.Lock()
+
+    @property
+    def conn(self):
+        return getattr(self._local, "connection", None)
+
+    @conn.setter
+    def conn(self, value):
+        self._local.connection = value
+
     def _ensure_pool(self):
         """确保连接池已创建（延迟初始化）"""
-        if self.pool is None:
+        with self._pool_lock:
+            if self.pool is not None:
+                return
             try:
                 self.pool = pooling.MySQLConnectionPool(
                     pool_name="cloudlens_pool",
@@ -158,97 +173,79 @@ class MySQLAdapter(DatabaseAdapter):
     
     def close(self):
         """关闭连接（归还到连接池）"""
-        if self.conn:
-            self.conn.close()
-            self.conn = None
+        conn = self.conn
+        self.conn = None
+        self._local.transaction = False
+        if conn is not None:
+            conn.close()
     
+    @contextmanager
+    def _cursor(self, write=False):
+        """A transaction owns its connection until commit or rollback."""
+        self._ensure_pool()
+        owned = not getattr(self._local, "transaction", False)
+        conn = self.pool.get_connection() if owned else self.conn
+        try:
+            cursor = conn.cursor(dictionary=True)
+            try:
+                yield cursor
+                if owned and write:
+                    conn.commit()
+            finally:
+                cursor.close()
+        except Exception:
+            if owned:
+                conn.rollback()
+            raise
+        finally:
+            if owned:
+                conn.close()
+
     def execute(self, sql: str, params: Optional[Tuple] = None) -> Any:
-        """执行SQL"""
-        self._ensure_pool()  # 确保连接池已创建
-        # 每次操作都获取新连接，操作完成后立即归还
-        conn = self.pool.get_connection()
-        cursor = conn.cursor(dictionary=True)
-        try:
-            # 转换占位符：? -> %s
-            sql = self.normalize_sql(sql)
-            
-            if params:
-                cursor.execute(sql, params)
-            else:
-                cursor.execute(sql)
-            conn.commit()
+        with self._cursor(write=True) as cursor:
+            cursor.execute(self.normalize_sql(sql), params)
             return cursor
-        except MySQLError as e:
-            conn.rollback()
-            logger.error(f"MySQL执行错误: {sql[:100]}, 错误: {e}")
-            raise
-        finally:
-            cursor.close()
-            conn.close()  # 归还连接到连接池
-    
+
     def executemany(self, sql: str, params_list: List[Tuple]) -> int:
-        """批量执行SQL（MySQL优化版本）"""
-        # 每次操作都获取新连接，操作完成后立即归还
-        conn = self.pool.get_connection()
-        cursor = conn.cursor(dictionary=True)
-        try:
-            # 转换占位符：? -> %s
-            sql = self.normalize_sql(sql)
-            
-            cursor.executemany(sql, params_list)
-            conn.commit()
+        with self._cursor(write=True) as cursor:
+            cursor.executemany(self.normalize_sql(sql), params_list)
             return cursor.rowcount
-        except MySQLError as e:
-            conn.rollback()
-            logger.error(f"MySQL批量执行错误: {sql[:100]}, 错误: {e}")
-            raise
-        finally:
-            cursor.close()
-            conn.close()  # 归还连接到连接池
-    
+
     def query(self, sql: str, params: Optional[Tuple] = None) -> List[Dict]:
-        """查询并返回字典列表"""
-        self._ensure_pool()  # 确保连接池已创建
-        # 每次操作都获取新连接，操作完成后立即归还
-        conn = self.pool.get_connection()
-        cursor = conn.cursor(dictionary=True)
-        try:
-            # 转换占位符：? -> %s
-            sql = self.normalize_sql(sql)
-            
-            if params:
-                cursor.execute(sql, params)
-            else:
-                cursor.execute(sql)
-            
+        with self._cursor() as cursor:
+            cursor.execute(self.normalize_sql(sql), params)
             return cursor.fetchall()
-        except MySQLError as e:
-            logger.error(f"MySQL查询错误: {sql[:100]}, 错误: {e}")
-            raise
-        finally:
-            cursor.close()
-            conn.close()  # 归还连接到连接池
-    
+
     def query_one(self, sql: str, params: Optional[Tuple] = None) -> Optional[Dict]:
         """查询单条记录"""
         results = self.query(sql, params)
         return results[0] if results else None
     
     def begin_transaction(self):
-        """开始事务"""
+        if getattr(self._local, "transaction", False):
+            raise RuntimeError("Nested transactions are not supported")
         conn = self.connect()
-        conn.start_transaction()
-    
+        try:
+            conn.start_transaction()
+            self._local.transaction = True
+        except Exception:
+            self.close()
+            raise
+
     def commit(self):
-        """提交事务"""
-        if self.conn:
-            self.conn.commit()
-    
+        if self.conn is not None:
+            try:
+                self.conn.commit()
+            finally:
+                self.close()
+
     def rollback(self):
-        """回滚事务"""
-        if self.conn:
-            self.conn.rollback()
-    
+        if self.conn is not None:
+            try:
+                self.conn.rollback()
+            finally:
+                self.close()
+
     def normalize_sql(self, sql: str) -> str:
         """标准化SQL语句（将?转换为%s）"""
         # MySQL使用%s作为占位符
@@ -267,6 +264,7 @@ class MySQLAdapter(DatabaseAdapter):
 class DatabaseFactory:
     """数据库工厂类（单例模式，复用连接池）"""
     
+    _lock = threading.Lock()
     _adapters = {}  # 缓存已创建的适配器实例
     
     @staticmethod
@@ -299,81 +297,13 @@ class DatabaseFactory:
                 "mysql-connector-python未安装，请运行: pip install mysql-connector-python"
             )
 
-        # 从环境变量或kwargs获取MySQL配置
-        # 优先读取CLOUDLENS_DATABASE__MYSQL_*（docker-compose配置），然后读取MYSQL_*，最后使用默认值
-        # 注意：kwargs中的值优先于环境变量
-        host = kwargs.get('host')
-        if not host:
-            host = os.getenv("CLOUDLENS_DATABASE__MYSQL_HOST")
-        if not host:
-            host = os.getenv("MYSQL_HOST")
-        if not host:
-            host = "localhost"  # 默认值
-        
-        port = kwargs.get('port')
-        if port is None:
-            port = os.getenv("CLOUDLENS_DATABASE__MYSQL_PORT")
-        if port is None:
-            port = os.getenv("MYSQL_PORT")
-        if port is None:
-            port = 3306  # 默认值
-        port = int(port)
-        
-        user = kwargs.get('user')
-        if not user:
-            user = os.getenv("CLOUDLENS_DATABASE__MYSQL_USER")
-        if not user:
-            user = os.getenv("MYSQL_USER")
-        if not user:
-            user = "cloudlens"  # 默认值
-        
-        password = kwargs.get('password')
-        if password is None:
-            password = os.getenv("CLOUDLENS_DATABASE__MYSQL_PASSWORD")
-        if password is None:
-            password = os.getenv("MYSQL_PASSWORD")
-        if password is None:
-            password = ""  # 默认值
-        
-        database = kwargs.get('database')
-        if not database:
-            database = os.getenv("CLOUDLENS_DATABASE__MYSQL_DATABASE")
-        if not database:
-            database = os.getenv("MYSQL_DATABASE")
-        if not database:
-            database = "cloudlens"  # 默认值
-        
-        mysql_config = {
-            'host': host,
-            'port': port,
-            'user': user,
-            'password': password,
-            'database': database,
-            'charset': kwargs.get('charset') or os.getenv("MYSQL_CHARSET", "utf8mb4"),
-            'pool_size': int(kwargs.get('pool_size') or os.getenv("MYSQL_POOL_SIZE", 20)),
-            'ssl_disabled': str(kwargs.get('ssl_disabled', os.getenv("MYSQL_SSL_DISABLED", "True"))).lower() == "true",
-        }
-        
-        # 调试日志：记录实际使用的配置
-        if mysql_config['host'] == 'localhost':
-            logger.warning(f"⚠️  DatabaseFactory创建适配器时使用localhost！环境变量: CLOUDLENS_DATABASE__MYSQL_HOST={os.getenv('CLOUDLENS_DATABASE__MYSQL_HOST')}, MYSQL_HOST={os.getenv('MYSQL_HOST')}, kwargs={kwargs}")
-        else:
-            logger.debug(f"DatabaseFactory创建适配器: host={mysql_config['host']}, port={mysql_config['port']}")
-        
-        # 生成缓存键（基于配置）
-        cache_key = f"{db_type}:{mysql_config['host']}:{mysql_config['port']}:{mysql_config['database']}"
-        
-        # 如果已存在相同配置的适配器，直接返回（复用连接池）
-        if cache_key in DatabaseFactory._adapters:
-            logger.debug(f"复用已存在的数据库适配器: {cache_key}")
-            return DatabaseFactory._adapters[cache_key]
-        
-        # 创建新的适配器并缓存
-        adapter = MySQLAdapter(mysql_config)
-        DatabaseFactory._adapters[cache_key] = adapter
-        logger.debug(f"创建新的数据库适配器: {cache_key}")
-        
-        return adapter
+        config = mysql_config(**kwargs)
+        # Include credentials, TLS settings and pool options without logging the values.
+        key = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).digest()
+        with DatabaseFactory._lock:
+            if key not in DatabaseFactory._adapters:
+                DatabaseFactory._adapters[key] = MySQLAdapter(config)
+            return DatabaseFactory._adapters[key]
 
 
 def get_database_adapter(db_type: Optional[str] = None, **kwargs) -> DatabaseAdapter:

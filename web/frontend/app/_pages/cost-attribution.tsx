@@ -6,6 +6,8 @@ import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip, Legend } from "recha
 import { ArrowLeft } from "lucide-react"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
+import { Drivers } from "@/components/savings/drivers"
+import { CostLinks } from "@/components/savings/follow-up"
 import { DashboardLayout } from "@/components/layout/dashboard-layout"
 import { EmptyState } from "@/components/ui/empty-state"
 import { RabbitLoading } from "@/components/loading"
@@ -112,6 +114,8 @@ export default function CostAttributionPage() {
 
   return (
     <DashboardLayout>
+      <CostLinks />
+      <Drivers key={currentAccount} />
       <div className="p-6 md:p-8 max-w-[1600px] mx-auto space-y-6">
         <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
           <div>
@@ -346,6 +350,7 @@ export default function CostAttributionPage() {
                         <thead className="text-muted-foreground">
                           <tr className="border-b border-white/10">
                             <th className="text-left py-2 font-medium">{locale === "en" ? "Product" : "产品"}</th>
+                            <th className="text-left py-2 font-medium">{copy.status}</th>
                             <th className="text-right py-2 font-medium">{report.compare_cycle}</th>
                             <th className="text-right py-2 font-medium">{report.current_cycle}</th>
                             <th className="text-right py-2 font-medium">{copy.delta}</th>
@@ -354,13 +359,15 @@ export default function CostAttributionPage() {
                         <tbody>
                           {report.products.map((product) => (
                             <tr key={product.product_code} className="border-b border-white/5">
+                              <td className="py-2">{product.product_name || product.product_code}</td>
                               <td className="py-2">
-                                {product.product_name || product.product_code}
-                                {product.status !== "existing" && (
-                                  <span className="ml-2 text-xs text-muted-foreground">
-                                    {product.status === "new" ? copy.newProduct : copy.removedProduct}
-                                  </span>
-                                )}
+                                <span className="inline-flex rounded border border-white/10 px-2 py-0.5 text-xs text-muted-foreground">
+                                  {product.status === "new"
+                                    ? copy.newProduct
+                                    : product.status === "removed"
+                                      ? copy.removedProduct
+                                      : copy.existingProduct}
+                                </span>
                               </td>
                               <td className="text-right">{money(product.compare_pretax)}</td>
                               <td className="text-right">{money(product.current_pretax)}</td>

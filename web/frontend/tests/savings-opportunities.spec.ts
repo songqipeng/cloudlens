@@ -21,7 +21,8 @@ test.describe("省钱机会 / 框架合同", () => {
     expect(Array.isArray(cjson.data.contracts)).toBeTruthy()
 
     const savings = await request.get(
-      `${API}/api/optimization/savings-opportunities?account=${ACCOUNT}&force_refresh=true&include_legacy=true`
+      `${API}/api/optimization/savings-opportunities?account=${ACCOUNT}&force_refresh=true&include_legacy=true`,
+      { timeout: 180000 } // 强制刷新会同步扫描云资源
     )
     expect(savings.ok()).toBeTruthy()
     const sjson = await savings.json()
@@ -47,9 +48,9 @@ test.describe("省钱机会 / 框架合同", () => {
     await page.waitForTimeout(1000)
 
     if (page.url().includes("/login")) {
-      await page.getByPlaceholder("ENTER_USERNAME").fill(USER)
+      await page.getByPlaceholder(/请输入用户名|Enter username/).fill(USER)
       await page.getByPlaceholder("••••••••••••").fill(PASS)
-      await page.getByRole("button", { name: "INITIALIZE ACCESS" }).click()
+      await page.getByRole("button", { name: /登录|Sign in/ }).click()
       await expect
         .poll(
           async () =>

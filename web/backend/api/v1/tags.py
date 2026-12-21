@@ -58,25 +58,7 @@ def _get_tag_storage():
 
 # ==================== 辅助函数 ====================
 
-def _get_provider_for_account(account: Optional[str] = None):
-    """获取账号的Provider实例"""
-    cm = ConfigManager()
-    if not account:
-        ctx = ContextManager()
-        account = ctx.get_last_account()
-    if not account:
-        accounts = cm.list_accounts()
-        if accounts:
-            account = accounts[0].name
-        else:
-            raise HTTPException(status_code=404, detail="No accounts configured")
-
-    account_config = cm.get_account(account)
-    if not account_config:
-        raise HTTPException(status_code=404, detail=f"Account '{account}' not found")
-
-    from cloudlens.cli.utils import get_provider
-    return get_provider(account_config), account
+from web.backend.api.dependencies import get_provider_for_account as _get_provider_for_account
 
 
 # ==================== 虚拟标签端点 ====================

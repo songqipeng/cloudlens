@@ -1,8 +1,13 @@
 import { test, expect } from '@playwright/test';
 
+test.beforeEach(async({page})=>{
+  const login=await page.request.post((process.env.E2E_API_BASE||"http://localhost:8000")+"/api/auth/login",{data:{username:process.env.E2E_AUTH_USERNAME,password:process.env.E2E_AUTH_PASSWORD}})
+  expect(login.ok()).toBeTruthy()
+})
+
 test('检查AI Chatbot是否显示', async ({ page }) => {
   // 访问首页
-  await page.goto('http://localhost:3000');
+  await page.goto('/a/'+encodeURIComponent(process.env.E2E_AUTH_ACCOUNT||'cf'));
   
   // 等待页面加载
   await page.waitForLoadState('networkidle');
@@ -31,7 +36,7 @@ test('检查AI Chatbot是否显示', async ({ page }) => {
 
 test('测试AI Chatbot交互', async ({ page }) => {
   // 访问首页
-  await page.goto('http://localhost:3000');
+  await page.goto('/a/'+encodeURIComponent(process.env.E2E_AUTH_ACCOUNT||'cf'));
   await page.waitForLoadState('networkidle');
   await page.waitForTimeout(2000);
   
@@ -43,11 +48,16 @@ test('测试AI Chatbot交互', async ({ page }) => {
   await page.waitForTimeout(1000);
   
   // 检查聊天窗口是否显示
-  const chatWindow = page.locator('text=CloudLens AI 助手');
+  const chatWindow = page.getByRole('heading',{name:'CloudLens AI',exact:true});
   await expect(chatWindow).toBeVisible({ timeout: 3000 });
   
   // 截图
   await page.screenshot({ path: 'test-results/chatbot-window-open.png', fullPage: true });
   
-  console.log('✅ AI Chatbot窗口已打开');
+  const box=page.getByRole('textbox',{name:/输入您的问题/})
+  await box.fill('本月资源成本')
+  await expect(page.getByRole('button',{name:'发送',exact:true})).toBeEnabled()
+  await page.getByRole('button',{name:'最小化'}).click()
+  await expect(chatbotButton).toBeVisible()
+  await expect(chatWindow).toHaveCount(0)
 });

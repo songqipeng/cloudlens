@@ -11,10 +11,10 @@ interface BadgeProps {
 
 const variantClasses = {
     default: "bg-muted text-muted-foreground",
-    success: "bg-green-500/10 text-green-500 border-green-500/20",
-    warning: "bg-yellow-500/10 text-yellow-500 border-yellow-500/20",
-    danger: "bg-red-500/10 text-red-500 border-red-500/20",
-    info: "bg-blue-500/10 text-blue-500 border-blue-500/20",
+    success: "bg-green-500/10 text-[var(--success)] border-green-500/20",
+    warning: "bg-yellow-500/10 text-[var(--warning)] border-yellow-500/20",
+    danger: "bg-red-500/10 text-[var(--destructive)] border-red-500/20",
+    info: "bg-blue-500/10 text-[var(--primary)] border-blue-500/20",
 }
 
 const sizeClasses = {
@@ -31,7 +31,7 @@ export function Badge({
 }: BadgeProps) {
     return (
         <span 
-            className={`inline-flex items-center rounded-full border font-medium ${variantClasses[variant]} ${sizeClasses[size]} ${className}`}
+            className={`inline-flex whitespace-nowrap items-center rounded-full border font-medium ${variantClasses[variant]} ${sizeClasses[size]} ${className}`}
         >
             {children}
         </span>

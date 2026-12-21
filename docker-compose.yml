@@ -43,8 +43,16 @@ services:
   backend:
     image: ${DOCKER_HUB_USERNAME:-songqipeng}/cloudlens-backend:${IMAGE_TAG:-latest}
     container_name: cloudlens-backend
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=5)"]
+      interval: 30s
+      timeout: 8s
+      retries: 3
+      start_period: 60s
     environment:
       # 数据库配置
+      CLOUDLENS_DAILY_BACKUP: ${CLOUDLENS_DAILY_BACKUP:-0}
+      CLOUDLENS_INTEGRATIONS: ${CLOUDLENS_INTEGRATIONS:-}
       CLOUDLENS_DATABASE__DB_TYPE: mysql
       CLOUDLENS_DATABASE__MYSQL_HOST: mysql
       CLOUDLENS_DATABASE__MYSQL_PORT: 3306
@@ -92,10 +100,10 @@ services:
         echo "等待MySQL就绪（依赖depends_on healthcheck）..."
         sleep 5
         echo "初始化数据库表结构..."
-        mysql --skip-ssl -h mysql -u cloudlens -pcloudlens123 cloudlens < /app/migrations/init_mysql_schema.sql 2>&1 || echo "警告: init_mysql_schema.sql 执行失败或已存在"
-        mysql --skip-ssl -h mysql -u cloudlens -pcloudlens123 cloudlens < /app/migrations/add_chatbot_tables.sql 2>&1 || echo "警告: add_chatbot_tables.sql 执行失败或已存在"
-        mysql --skip-ssl -h mysql -u cloudlens -pcloudlens123 cloudlens < /app/migrations/add_anomaly_table.sql 2>&1 || echo "警告: add_anomaly_table.sql 执行失败或已存在"
-        mysql --skip-ssl -h mysql -u cloudlens -pcloudlens123 cloudlens < /app/migrations/add_framework_contracts.sql 2>&1 || echo "警告: add_framework_contracts.sql 执行失败或已存在"
+        MYSQL_PWD="$${MYSQL_PASSWORD}" mysql --skip-ssl -h mysql -u "$${MYSQL_USER}" "$${MYSQL_DATABASE}" < /app/migrations/init_mysql_schema.sql 2>&1 || echo "警告: init_mysql_schema.sql 执行失败或已存在"
+        MYSQL_PWD="$${MYSQL_PASSWORD}" mysql --skip-ssl -h mysql -u "$${MYSQL_USER}" "$${MYSQL_DATABASE}" < /app/migrations/add_chatbot_tables.sql 2>&1 || echo "警告: add_chatbot_tables.sql 执行失败或已存在"
+        MYSQL_PWD="$${MYSQL_PASSWORD}" mysql --skip-ssl -h mysql -u "$${MYSQL_USER}" "$${MYSQL_DATABASE}" < /app/migrations/add_anomaly_table.sql 2>&1 || echo "警告: add_anomaly_table.sql 执行失败或已存在"
+        MYSQL_PWD="$${MYSQL_PASSWORD}" mysql --skip-ssl -h mysql -u "$${MYSQL_USER}" "$${MYSQL_DATABASE}" < /app/migrations/add_framework_contracts.sql 2>&1 || echo "警告: add_framework_contracts.sql 执行失败或已存在"
         echo "启动后端服务..."
         exec uvicorn web.backend.main:app --host 0.0.0.0 --port 8000
 

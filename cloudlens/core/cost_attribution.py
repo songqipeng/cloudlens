@@ -527,13 +527,7 @@ class CostAttributionEngine:
             if row:
                 return row.get("account_id") if isinstance(row, dict) else row[0]
 
-        row = db.query_one(
-            "SELECT DISTINCT account_id FROM bill_items WHERE account_id LIKE %s LIMIT 1",
-            (f"%{account_name}%",),
-        )
-        if not row:
-            return None
-        return row.get("account_id") if isinstance(row, dict) else row[0]
+        return None
 
     def list_cycles(self, account_id: str) -> List[str]:
         """列出账号已有账期，新到旧。"""

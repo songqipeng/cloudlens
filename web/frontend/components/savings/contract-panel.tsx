@@ -66,10 +66,11 @@ function rulesSummary(rules: FrameworkContract["rules"] | undefined) {
     new Set(products.flatMap((p) => p.allowed_months || []))
   ).sort((a, b) => a - b)
   return {
-    discountPct: discount != null ? Math.round(Number(discount) * 100) : null,
+    discountPct: rules?.price_terms?.length ? null : discount != null ? Math.round(Number(discount) * 100) : null,
     productLabels: labels,
     productCount: products.length,
     months,
+    unlimited: products.some(p=>p.unrestricted_families?.length),
   }
 }
 
@@ -406,6 +407,7 @@ export function ContractPanel({
         </div>
       )}
 
+      <ContractPreview key={account} account={account}/>
       {loading ? (
         <p className="text-sm text-muted-foreground py-8 text-center">加载合同…</p>
       ) : contracts.length === 0 ? (
@@ -528,7 +530,7 @@ export function ContractPanel({
                 <div className="rounded-lg bg-muted/30 px-3 py-2">
                   <div className="text-[11px] text-muted-foreground">框架优惠</div>
                   <div className="text-lg font-semibold mt-0.5">
-                    {selectedSummary.discountPct != null
+                    {selected.rules?.price_terms?.length ? "按商品区分" : selectedSummary.discountPct != null
                       ? `${selectedSummary.discountPct}%`
                       : "—"}
                   </div>
@@ -542,6 +544,7 @@ export function ContractPanel({
                 <div className="rounded-lg bg-muted/30 px-3 py-2">
                   <div className="text-[11px] text-muted-foreground">允许时长</div>
                   <div className="text-sm font-medium mt-0.5">
+                    {selectedSummary.unlimited && "部分 ECS 不限时长 · "}
                     {selectedSummary.months.length
                       ? selectedSummary.months.map((m) => `${m}月`).join(" / ")
                       : "—"}
@@ -652,4 +655,100 @@ export function ContractPanel({
       )}
     </div>
   )
+}
+
+type SubscriptionRow = {instance_id:string;commodity:string;product_name:string;amount:number;last_day:string}
+type Preview = {
+  mixed: SubscriptionRow[]
+  rules: NonNullable<FrameworkContract["rules"]>
+  warnings: string[]
+  start: string
+  end: string | null
+  charges: {instance_id:string;commodity:string;product_name:string;amount:number;last_day:string;listed:boolean}[]
+}
+
+function ContractPreview({account}:{account:string}) {
+  const [data,setData]=useState<Preview>()
+  const [busy,setBusy]=useState(false)
+  const [error,setError]=useState("")
+  const [query,setQuery]=useState("")
+  const [mixed,showMixed]=useState(false)
+  const [listed,setListed]=useState(false)
+  async function preview(file:File) {
+    setBusy(true)
+    setError("")
+    setData(undefined)
+    setQuery("")
+    setListed(false)
+    showMixed(false)
+    try {
+      const form=new FormData()
+      form.append("account",account)
+      form.append("file",file)
+      form.append("preview","true")
+      const response=await apiUploadForm<{data:Preview}>("/contracts/parse-pdf",form)
+      setData(response.data)
+    } catch {
+      setError("预览失败，请检查 PDF 文件和账单连接。")
+    } finally {setBusy(false)}
+  }
+  const codes=new Set(data?.rules.price_terms?.map(t=>t.code))
+  const source=mixed?data?.mixed.map(r=>({...r,listed:codes.has(r.commodity)})):data?.charges
+  const rows=source?.filter(r=>(!listed||r.listed)&&
+    [r.product_name,r.instance_id,r.commodity].join(" ").toLowerCase().includes(query.trim().toLowerCase()))||[]
+  return <section className="border rounded-lg p-4 text-sm space-y-3 min-w-0">
+    <div className="flex flex-wrap items-center gap-3">
+      <label className="cursor-pointer rounded-md border border-primary px-3 py-2 text-primary">
+        {busy?"正在核对…":"只读预览 PDF"}
+        <input hidden type="file" accept=".pdf" disabled={busy||!account} onChange={e=>{
+          const file=e.target.files?.[0]
+          e.target.value=""
+          if(file)void preview(file)
+        }}/>
+      </label>
+      <span className="text-muted-foreground">对照当前账号账单，不创建草稿，不更改生效合同。</span>
+    </div>
+    {error&&<p role="alert">{error}</p>}
+    {data&&<>
+      <details>
+        <summary className="cursor-pointer">附件优惠条目（{data.rules.price_terms?.length||0}）</summary>
+        {data.rules.price_terms?.map((t,i)=><p key={i} className="border-b py-2 break-all">
+          {t.code} · {t.target} · {t.duration} · {Number((t.payable*10).toFixed(2))} 折 {t.families?.join("、")}
+        </p>)}
+      </details>
+      {data.warnings.map(w=><p key={w} className="text-muted-foreground">{w}</p>)}
+      {data.start&&data.end&&data.start<=data.end?<><p>{mixed?"有折扣的订阅订单":"原价计费记录"} · {data.start} 至 {data.end} 内已同步的人民币账单</p>
+      <p className="text-muted-foreground">仅统计正向账单，未抵扣退款。整单有优惠时，部分计费项仍可能是原价。商品代码匹配后仍需核对地域、规格、线路和计费项，金额不能直接作为多收费依据。</p>
+      <div className="flex items-center gap-3 flex-wrap">
+        <input className="rounded-md border bg-background p-2 max-w-full" placeholder="搜索产品、商品代码或实例" value={query} onChange={e=>setQuery(e.target.value)}/>
+        <label><input type="checkbox" checked={mixed} onChange={e=>showMixed(e.target.checked)}/> 查看有折扣的订阅订单</label>
+        <label><input type="checkbox" checked={listed} onChange={e=>setListed(e.target.checked)}/> 只看附件中已识别的商品</label>
+        <span>{rows.length} 条</span>
+      </div>
+      <div className="max-h-96 overflow-auto">{rows.map((r,i)=><div key={i} className="border-b py-2 break-all">
+        <strong>{r.product_name} · ¥{Number(r.amount).toFixed(2)}</strong> · {r.listed?"计费条件待核对":"未匹配商品代码"}
+        {mixed&&<ChargeParts key={JSON.stringify([account,r.last_day,r.instance_id])} row={r} account={account}/>}
+        <p className="text-xs text-muted-foreground">{r.commodity} · {r.instance_id} · 最近入账 {r.last_day}</p>
+      </div>)}</div></>:<p>未识别到有效核查区间，已跳过账单查询。</p>}
+    </>}
+  </section>
+}
+
+function ChargeParts({row,account}:{row:SubscriptionRow;account:string}) {
+  const [parts,set]=useState<{item:string;spec:string;gross:number;amount:number}[]>()
+  const [busy,lock]=useState(false)
+  const [error,fail]=useState(false)
+  return <div>
+    <button disabled={busy} className="text-primary" onClick={async()=>{
+      lock(true)
+      fail(false)
+      try{
+        const res=await apiGet("/contracts/billing/parts",{account,day:row.last_day,instance:row.instance_id},{timeout:60000,retries:1})
+        set(res.data)
+      }catch{fail(true)}finally{lock(false)}
+    }}>{busy?"查询中…":"读取当日云端分项"}</button>
+    {error&&<span role="alert"> 未取到完整分项，请重试</span>}
+    {parts?.map((p,i)=><p key={i} className="text-xs my-1">{p.spec} · {p.item} · ¥{p.gross} → ¥{p.amount}
+      {Number(p.gross)>0&&Number(p.amount)===Number(p.gross)&&<strong className="text-amber-600"> 原价</strong>}</p>)}
+  </div>
 }

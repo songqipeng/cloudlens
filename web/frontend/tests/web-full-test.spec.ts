@@ -4,10 +4,11 @@ import { join } from 'path';
 
 // 配置
 const BASE_URL = 'http://localhost:3000';
-const ACCOUNT = 'ydzn'; // 测试账号
-const VIDEO_DIR = join(process.cwd(), 'test-recordings');
-const WAIT_TIME = 5000; // 页面加载等待时间（毫秒）
-const SCROLL_PAUSE = 1000; // 滚动暂停时间（毫秒）
+const ACCOUNT = process.env.E2E_AUTH_ACCOUNT||'cf';
+const accountRoot=BASE_URL+'/a/'+encodeURIComponent(ACCOUNT) // 测试账号
+const VIDEO_DIR = join(process.cwd(), 'test-results', 'desktop');
+const WAIT_TIME = 1100; // 页面加载等待时间（毫秒）
+const SCROLL_PAUSE = 350; // 滚动暂停时间（毫秒）
 
 // 确保视频目录存在
 if (!existsSync(VIDEO_DIR)) {
@@ -105,12 +106,14 @@ test.describe('CloudLens Web 完整功能测试', () => {
     // 创建上下文，启用视频录制
     context = await browser.newContext({
       viewport: { width: 1920, height: 1080 },
-      recordVideo: {
+      recordVideo: process.env.PW_VIDEO==="on"?{
         dir: VIDEO_DIR,
         size: { width: 1920, height: 1080 },
-      },
+      }:undefined,
     });
 
+    const login=await context.request.post((process.env.E2E_API_BASE||"http://localhost:8000")+"/api/auth/login",{data:{username:process.env.E2E_AUTH_USERNAME,password:process.env.E2E_AUTH_PASSWORD}})
+    expect(login.ok()).toBeTruthy()
     page = await context.newPage();
 
     // 设置超时时间
@@ -141,7 +144,7 @@ test.describe('CloudLens Web 完整功能测试', () => {
 
   // 辅助函数：平滑滚动页面
   async function scrollPage(page: Page) {
-    const totalHeight = await page.evaluate(() => document.body.scrollHeight);
+    let totalHeight = await page.evaluate(() => document.body.scrollHeight);
     const viewportHeight = await page.evaluate(() => window.innerHeight);
     const scrollStep = viewportHeight / 2;
 
@@ -196,7 +199,7 @@ test.describe('CloudLens Web 完整功能测试', () => {
         console.log('='.repeat(60));
 
         // 访问页面
-        const fullUrl = `${BASE_URL}${module.url}`;
+        const fullUrl = accountRoot+(module.url==="/"?"":module.url);
         await page.goto(fullUrl, { waitUntil: 'networkidle', timeout: 60000 });
 
         console.log('⏳ 正在加载页面...');
@@ -209,7 +212,8 @@ test.describe('CloudLens Web 完整功能测试', () => {
         console.log(`📄 页面标题: ${pageTitle}`);
 
         // 检查页面是否正常加载（检查关键错误提示，而不是所有包含"错误"的文本）
-        const criticalErrors = await page.locator('text=/404|500|Internal Server Error|Not Found|页面不存在/i').count();
+        expect(new URL(page.url()).pathname).toBe(new URL(fullUrl).pathname)
+        const criticalErrors = await page.getByText(/^(404|500|Internal Server Error|Not Found|页面不存在)$/i).count();
         if (criticalErrors > 0) {
           throw new Error('页面包含关键错误信息');
         }
@@ -279,6 +283,7 @@ test.describe('CloudLens Web 完整功能测试', () => {
       }
 
       testResults.push(result);
+      expect(result.status,result.error).toBe("success")
     });
   }
 
@@ -291,17 +296,18 @@ test.describe('CloudLens Web 完整功能测试', () => {
     try {
       // 1. 访问成本分析页面
       console.log('1️⃣  访问成本分析页面...');
-      await page.goto(`${BASE_URL}/cost`, { waitUntil: 'networkidle' });
+      await page.goto(accountRoot+"/cost", { waitUntil: 'networkidle' });
       await waitForPageLoad(page);
 
       // 2. 检查成本趋势图是否存在
       console.log('2️⃣  检查成本趋势图...');
-      const chartElement = page.locator('canvas, svg, [class*="chart"], [class*="Chart"]').first();
+      const chartElement = page.locator('main .recharts-wrapper svg.recharts-surface').first();
       await expect(chartElement).toBeVisible({ timeout: 10000 });
 
       // 3. 检查关键指标卡片
       console.log('3️⃣  检查关键指标...');
-      const metricCards = page.locator('[class*="card"], [class*="Card"], [class*="metric"]');
+      const metricCards = page.locator("main .cl-panel");
+      await expect.poll(()=>metricCards.count()).toBeGreaterThanOrEqual(4);
       const cardCount = await metricCards.count();
       console.log(`   找到 ${cardCount} 个指标卡片`);
 

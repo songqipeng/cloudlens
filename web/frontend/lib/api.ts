@@ -531,9 +531,9 @@ export async function apiUploadForm<T = any>(
 /**
  * 下载报告等二进制文件。endpoint 不含 /api 前缀。
  */
-export async function apiDownload(endpoint: string, filename: string): Promise<void> {
-    const url = buildUrl(endpoint)
-    const res = await fetch(url, { credentials: "include" })
+export async function apiDownload(endpoint: string, filename: string, params?: Record<string,string>, data?: FormData): Promise<void> {
+    const url = buildUrl(endpoint, params)
+    const res = await fetch(url, { credentials: "include", method: data ? "POST" : "GET", body: data })
     if (!res.ok) {
         const errorData = await res.json().catch(() => ({}))
         const raw = errorData?.detail ?? errorData?.error ?? errorData?.message

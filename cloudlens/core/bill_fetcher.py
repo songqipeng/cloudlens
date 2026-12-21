@@ -72,7 +72,10 @@ class BillFetcher:
         max_records: Optional[int] = None,
         page_size: int = 300,
         billing_date: Optional[str] = None,
-        granularity: Optional[str] = None
+        granularity: Optional[str] = None,
+        strict: bool = False,
+        subscription_items: bool = False,
+        all_items: bool = False,
     ) -> List[Dict]:
         """
         获取实例账单明细（最详细的数据，类似CSV）
@@ -109,6 +112,10 @@ class BillFetcher:
         while True:
             request = QueryInstanceBillRequest.QueryInstanceBillRequest()
             request.set_BillingCycle(billing_cycle)
+            if subscription_items or all_items:
+                request.set_IsBillingItem(True)
+            if subscription_items:
+                request.set_SubscriptionType("Subscription")
             request.set_PageNum(page_num)
             request.set_PageSize(page_size)
             
@@ -122,6 +129,8 @@ class BillFetcher:
                 result = json.loads(response)
                 
                 if not result.get("Success"):
+                    if strict:
+                        raise RuntimeError("Bill request rejected")
                     error_msg = result.get("Message", "Unknown error")
                     logger.error(f"API调用失败: {error_msg}")
                     break
@@ -129,6 +138,9 @@ class BillFetcher:
                 data = result.get("Data", {})
                 items = data.get("Items", {}).get("Item", [])
                 
+                if strict and (data.get("TotalCount") is None or
+                               (page_num > 1 and data["TotalCount"] != total_count)):
+                    raise ValueError("Inconsistent daily bill pagination")
                 if page_num == 1:
                     total_count = data.get("TotalCount", 0)
                     if billing_date:
@@ -158,6 +170,8 @@ class BillFetcher:
                 time.sleep(0.5)
                 
             except Exception as e:
+                if strict:
+                    raise
                 logger.error(f"获取第 {page_num} 页数据失败: {str(e)}")
                 break
         
@@ -165,6 +179,9 @@ class BillFetcher:
             logger.info(f"日期 {billing_date} 共获取 {len(all_records)} 条记录")
         else:
             logger.info(f"账期 {billing_cycle} 共获取 {len(all_records)} 条记录")
+        if strict and (len(all_records) != total_count or not all_records or
+                       any(r.get("BillingDate") != billing_date for r in all_records)):
+            raise ValueError("Incomplete or empty daily bill")
         return all_records
     
     def fetch_daily_bills(

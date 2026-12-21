@@ -27,8 +27,8 @@ class TestDiscountAnalyzer:
         assert analyzer.access_key_secret == "test_key_secret"
         assert analyzer.region == "cn-beijing"
 
-    @patch("resource_modules.discount_analyzer.AcsClient")
-    @patch("resource_modules.discount_analyzer.CommonRequest")
+    @patch("cloudlens.resource_modules.discount_analyzer.AcsClient")
+    @patch("cloudlens.resource_modules.discount_analyzer.CommonRequest")
     def test_get_all_ecs_instances(self, mock_request_class, mock_client_class, analyzer):
         """测试获取所有ECS实例"""
         # Mock ECS实例列表（第1页）
@@ -63,6 +63,7 @@ class TestDiscountAnalyzer:
         mock_client.do_action_with_exception.side_effect = [ecs_page1_response, ecs_page2_response]
         mock_client_class.return_value = mock_client
 
+        analyzer.client = mock_client
         instances = analyzer.get_all_ecs_instances()
 
         assert len(instances) == 2
@@ -71,7 +72,7 @@ class TestDiscountAnalyzer:
         assert instances[1]["InstanceId"] == "i-test-002"
         assert instances[1]["InstanceChargeType"] == "PostPaid"
 
-    @patch("resource_modules.discount_analyzer.AcsClient")
+    @patch("cloudlens.resource_modules.discount_analyzer.AcsClient")
     def test_get_all_rds_instances(self, mock_client_class, analyzer):
         """测试获取所有RDS实例"""
         rds_response = json.dumps(
@@ -105,7 +106,7 @@ class TestDiscountAnalyzer:
         assert test_instance["Engine"] == "MySQL"
         assert test_instance["PayType"] == "Prepaid"
 
-    @patch("resource_modules.discount_analyzer.AcsClient")
+    @patch("cloudlens.resource_modules.discount_analyzer.AcsClient")
     def test_get_all_redis_instances(self, mock_client_class, analyzer):
         """测试获取所有Redis实例"""
         redis_response = json.dumps(
@@ -136,7 +137,7 @@ class TestDiscountAnalyzer:
         assert test_instance["ChargeType"] == "PrePaid"
         assert test_instance["Capacity"] == 1024
 
-    @patch("resource_modules.discount_analyzer.AcsClient")
+    @patch("cloudlens.resource_modules.discount_analyzer.AcsClient")
     def test_get_all_mongodb_instances(self, mock_client_class, analyzer):
         """测试获取所有MongoDB实例"""
         mongodb_response = json.dumps(
@@ -169,8 +170,8 @@ class TestDiscountAnalyzer:
         assert test_instance["Engine"] == "MongoDB"
         assert test_instance["ChargeType"] == "PrePaid"
 
-    @patch("resource_modules.discount_analyzer.process_concurrently")
-    @patch("resource_modules.discount_analyzer.AcsClient")
+    @patch("cloudlens.resource_modules.discount_analyzer.process_concurrently")
+    @patch("cloudlens.resource_modules.discount_analyzer.AcsClient")
     def test_get_renewal_prices_ecs_skip_postpaid(self, mock_client_class, mock_process, analyzer):
         """测试获取ECS续费价格 - 跳过按量付费"""
         instances = [
@@ -191,8 +192,8 @@ class TestDiscountAnalyzer:
         # 按量付费实例应该被跳过，results为空
         assert len(results) == 0
 
-    @patch("resource_modules.discount_analyzer.process_concurrently")
-    @patch("resource_modules.discount_analyzer.AcsClient")
+    @patch("cloudlens.resource_modules.discount_analyzer.process_concurrently")
+    @patch("cloudlens.resource_modules.discount_analyzer.AcsClient")
     def test_get_renewal_prices_ecs_success(self, mock_client_class, mock_process, analyzer):
         """测试获取ECS续费价格 - 成功"""
         instances = [
@@ -226,8 +227,8 @@ class TestDiscountAnalyzer:
         assert results[0]["trade_price"] == 700.0
         assert abs(results[0]["discount_rate"] - 0.7) < 0.01
 
-    @patch("resource_modules.discount_analyzer.process_concurrently")
-    @patch("resource_modules.discount_analyzer.AcsClient")
+    @patch("cloudlens.resource_modules.discount_analyzer.process_concurrently")
+    @patch("cloudlens.resource_modules.discount_analyzer.AcsClient")
     def test_get_renewal_prices_rds(self, mock_client_class, mock_process, analyzer):
         """测试获取RDS续费价格"""
         instances = [
@@ -348,8 +349,8 @@ class TestDiscountAnalyzer:
             assert pos_low < pos_medium
             assert pos_low < pos_high
 
-    @patch("resource_modules.discount_analyzer.subprocess.run")
-    @patch("resource_modules.discount_analyzer.os.path.exists")
+    @patch("cloudlens.resource_modules.discount_analyzer.subprocess.run")
+    @patch("cloudlens.resource_modules.discount_analyzer.os.path.exists")
     def test_generate_pdf(self, mock_exists, mock_subprocess, analyzer, tmp_path):
         """测试生成PDF"""
         html_file = str(tmp_path / "test_report.html")
@@ -374,18 +375,18 @@ class TestDiscountAnalyzer:
         if result:
             assert result.endswith(".pdf")
 
-    @patch("resource_modules.discount_analyzer.AcsClient")
-    @patch("resource_modules.discount_analyzer.process_concurrently")
+    @patch("cloudlens.resource_modules.discount_analyzer.AcsClient")
+    @patch("cloudlens.resource_modules.discount_analyzer.process_concurrently")
     def test_analyze_ecs_discounts_empty(
         self, mock_process, mock_client_class, analyzer, tmp_path, capsys
     ):
         """测试分析ECS折扣 - 空实例"""
         # Mock get_all_ecs_instances返回空列表
-        with patch.object(analyzer, "get_all_ecs_instances", return_value=[]):
+        mock_process.return_value=[]
+        with patch.object(analyzer, "get_all_ecs_instances", return_value=[]), patch.object(analyzer.logger,"info") as info:
             analyzer.analyze_ecs_discounts(str(tmp_path))
 
-            captured = capsys.readouterr()
-            assert "总共获取到 0 个实例" in captured.out or "未获取到任何折扣数据" in captured.out
+            assert any("未获取到任何折扣数据" in str(call) for call in info.call_args_list)
 
     def test_prepaid_instance_filtering(self, analyzer):
         """测试包年包月实例过滤逻辑"""

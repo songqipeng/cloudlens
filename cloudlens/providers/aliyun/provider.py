@@ -56,7 +56,7 @@ class AliyunProvider(BaseProvider):
 
     @monitor_api_call
     @handle_provider_errors
-    def check_instances_count(self) -> int:
+    def check_instances_count(self, *, strict=False) -> int:
         """
         快速检查当前区域是否有ECS实例（只查询第一页获取总数，不获取详细数据）
         
@@ -71,6 +71,8 @@ class AliyunProvider(BaseProvider):
             total_count = data.get("TotalCount", 0)
             return total_count
         except Exception as e:
+            if strict:
+                raise
             logger.warning(f"快速检查区域 {self.region} 的实例数量失败: {e}")
             return 0
 
@@ -328,7 +330,9 @@ class AliyunProvider(BaseProvider):
             provider="aliyun",
             region=self.region
         )
-        return CloudMonitor(account_config)
+        from cloudlens.core.cache import CacheManager
+
+        return CloudMonitor(account_config, history=CacheManager(ttl_seconds=100 * 86400), region=self.region)
 
     def get_metric(
         self,

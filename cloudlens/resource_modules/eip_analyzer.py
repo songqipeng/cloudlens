@@ -9,7 +9,7 @@ import json
 import sqlite3
 import sys
 import time
-from datetime import datetime, timedelta
+from datetime import datetime
 
 import pandas as pd
 from aliyunsdkcore.client import AcsClient
@@ -158,90 +158,22 @@ class EIPAnalyzer(BaseResourceAnalyzer):
             return []
 
     def get_metrics(self, region: str, instance_id: str, days: int = 14):
-        """获取EIP实例的监控数据 (BaseResourceAnalyzer接口)"""
-        # get_eip_metrics需要allocation_id和ip_address
-        # 这里我们假设instance_id是allocation_id
-        # 但是ip_address从哪里来？
-        # 这是一个问题。BaseResourceAnalyzer接口只传递instance_id。
-        # 我们可以尝试通过DescribeEipAddresses获取IP，或者在get_instances中缓存
-        # 实际上，EIPAnalyzer的analyze_eip_instances已经处理了这个问题
-        # 为了兼容接口，我们可能需要在这里再次调用API获取IP，或者简化处理
-        # 鉴于analyze_eip_instances是主要入口，这里可以暂时留空或者抛出异常
-        # 或者我们可以尝试只用allocation_id获取监控数据（如果CMS支持）
-        # CMS DescribeMetricData对于EIP通常需要ip作为dimension
-        # 所以这里很难直接实现通用的get_metrics
-        return {}
+        from cloudlens.core.config import CloudAccount
+        from cloudlens.core.monitor import CloudMonitor
 
-    def get_eip_metrics(self, region_id, allocation_id, ip_address):
-        """获取EIP实例的监控数据"""
-        client = AcsClient(self.access_key_id, self.access_key_secret, region_id)
-        end_time = datetime.now()
-        start_time = end_time - timedelta(days=14)
-
-        # EIP监控指标
-        metrics = {
-            "InternetInRate": "入流量",
-            "InternetOutRate": "出流量",
-            "InternetInBandwidth": "入带宽",
-            "InternetOutBandwidth": "出带宽",
+        config = CloudAccount("eip-analysis", "aliyun", self.access_key_id, self.access_key_secret, region)
+        stats = CloudMonitor(config).resource_metrics("eip", instance_id, days)
+        if any(stats.get(k + "_status") != "complete" for k in ("net_rx.rate", "net_tx.rate")):
+            return {}
+        rx, tx = stats["avg_net_rx.rate"], stats["avg_net_tx.rate"]
+        return {
+            "入流量": rx / 8, "出流量": tx / 8,
+            "入带宽": stats["max_net_rx.rate"] / 1e6, "出带宽": stats["max_net_tx.rate"] / 1e6,
+            "总流量(MB)": (rx + tx) * 86400 * days / 8 / 1024**2,
         }
 
-        result = {}
-
-        for metric_name, display_name in metrics.items():
-            try:
-                request = CommonRequest()
-                request.set_domain(f"cms.{region_id}.aliyuncs.com")
-                request.set_method("POST")
-                request.set_version("2019-01-01")
-                request.set_action_name("DescribeMetricData")
-                request.add_query_param("RegionId", region_id)
-                request.add_query_param("Namespace", "acs_vpc_eip")
-                request.add_query_param("MetricName", metric_name)
-                request.add_query_param("StartTime", start_time.strftime("%Y-%m-%dT%H:%M:%SZ"))
-                request.add_query_param("EndTime", end_time.strftime("%Y-%m-%dT%H:%M:%SZ"))
-                request.add_query_param("Period", "86400")  # 1天聚合
-                request.add_query_param("Dimensions", f'[{{"ip":"{ip_address}"}}]')
-                request.add_query_param("Statistics", "Average")
-
-                response = client.do_action_with_exception(request)
-                data = json.loads(response)
-
-                if "Datapoints" in data and data["Datapoints"]:
-                    if isinstance(data["Datapoints"], str):
-                        dps = json.loads(data["Datapoints"])
-                    else:
-                        dps = data["Datapoints"]
-
-                    if dps and len(dps) > 0:
-                        # 计算平均值
-                        values = [
-                            float(dp.get("Average", 0))
-                            for dp in dps
-                            if dp.get("Average") is not None
-                        ]
-                        if values:
-                            result[display_name] = sum(values) / len(values)
-                        else:
-                            result[display_name] = 0
-                    else:
-                        result[display_name] = 0
-                else:
-                    result[display_name] = 0
-
-            except Exception as e:
-                self.logger.info(f"    ⚠️  指标 {metric_name} 获取失败: {e}")
-                result[display_name] = 0
-
-        # 计算总流量（字节）
-        traffic_in = result.get("入流量", 0)
-        traffic_out = result.get("出流量", 0)
-        total_traffic_bytes = (traffic_in + traffic_out) * 86400 * 14  # 转换为14天总流量（字节）
-        result["总流量(MB)"] = total_traffic_bytes / (1024 * 1024)  # 转换为MB
-
-        # 计算带宽使用率（在analyze_eip_instances中计算，因为需要实例的带宽信息）
-
-        return result
+    def get_eip_metrics(self, region_id, allocation_id, ip_address):
+        return self.get_metrics(region_id, allocation_id)
 
     def is_idle(self, instance, metrics, thresholds=None):
         """判断EIP实例是否闲置 (BaseResourceAnalyzer接口)"""
@@ -273,6 +205,9 @@ class EIPAnalyzer(BaseResourceAnalyzer):
         if instance_status in ["Stopped", "Deleted", "Stopping"] and thresholds["instance_stopped"]:
             idle_conditions.append(f"绑定实例状态: {instance_status}")
 
+        if "总流量(MB)" not in metrics:
+            return bool(idle_conditions), idle_conditions
+
         # 3. 流量极低
         total_traffic_mb = metrics.get("总流量(MB)", 0)
         if total_traffic_mb < thresholds["traffic_mb_total"]:
@@ -296,45 +231,11 @@ class EIPAnalyzer(BaseResourceAnalyzer):
 
     def get_optimization_suggestion(self, instance, metrics):
         """获取优化建议"""
-        suggestions = []
-
-        instance_id = instance.get("InstanceId", "")
-        bandwidth = instance.get("Bandwidth", 0)
-        charge_type = instance.get("InternetChargeType", "")
-        total_traffic_mb = metrics.get("总流量(MB)", 0)
-        bandwidth_usage = metrics.get("带宽使用率", 0)
-
-        # 未绑定实例
-        if not instance_id:
-            suggestions.append("建议释放未绑定的EIP")
-
-        # 绑定实例已停止
-        if instance.get("InstanceStatus") in ["Stopped", "Deleted"]:
-            suggestions.append("建议释放已停止实例的EIP")
-
-        # 流量极低
-        if total_traffic_mb < 0.1:
-            suggestions.append("建议评估是否有必要保留此EIP")
-
-        # 计费方式优化
-        if charge_type == "PayByBandwidth":
-            if bandwidth_usage < 20 and total_traffic_mb > 10:
-                suggestions.append("建议改为按流量计费")
-        elif charge_type == "PayByTraffic":
-            if total_traffic_mb > 1000:  # 流量较大
-                suggestions.append("建议评估是否改为按带宽计费")
-
-        # 带宽优化
-        if bandwidth > 0:
-            if bandwidth_usage < 10:
-                suggestions.append(
-                    f"建议降低带宽（当前{bandwidth}Mbps，使用率仅{bandwidth_usage:.1f}%）"
-                )
-
-        if not suggestions:
-            suggestions.append("资源使用正常，无需优化")
-
-        return "; ".join(suggestions)
+        if not instance.get("InstanceId"):
+            return "请先核查公网地址保留用途及依赖"
+        if "总流量(MB)" not in metrics:
+            return "监控样本不足，暂停计费方式判断"
+        return "请在多产品资源筛查中按出向流量账单与带宽报价核算临界点"
 
     def save_to_database(self, instances, metrics_data):
         """保存数据到数据库"""

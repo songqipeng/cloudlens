@@ -22,11 +22,14 @@ export interface SavingsOpportunity {
 }
 
 export interface FrameworkContractRules {
+  pricing_from?: string | null
+  price_terms?: {code:string;target:string;duration:string;payable:number;families?:string[]}[]
   framework_discount?: number
   products?: Array<{
     product_keys?: string[]
     subscription_required?: boolean
     allowed_months?: number[]
+    unrestricted_families?: string[]
     regions?: string[]
     instance_families?: string[]
     exclude_gpu?: boolean

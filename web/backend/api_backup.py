@@ -161,3 +161,10 @@ def cleanup_backups(
             detail=f"清理备份失败: {str(e)}"
         )
 
+
+
+@router.get("/status")
+def daily_status(admin_user: Dict = Depends(require_admin)):
+    from cloudlens.core.backup_manager import backup_status
+
+    return backup_status()

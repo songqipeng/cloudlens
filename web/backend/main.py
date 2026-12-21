@@ -11,26 +11,11 @@ project_root = Path(__file__).parent.parent.parent
 if str(project_root) not in sys.path:
     sys.path.insert(0, str(project_root))
 
-# 加载环境变量（从 ~/.cloudlens/.env 文件）
-# 注意：只有在环境变量不存在时才从文件加载，确保Docker容器中的环境变量优先级更高
-env_file = Path.home() / ".cloudlens" / ".env"
-if env_file.exists():
-    with open(env_file, "r") as f:
-        for line in f:
-            line = line.strip()
-            if line and not line.startswith("#") and "=" in line:
-                key, value = line.split("=", 1)
-                key = key.strip()
-                # 只有在环境变量不存在时才设置，确保Docker容器中的环境变量优先级更高
-                if key not in os.environ:
-                    os.environ[key] = value.strip()
+from cloudlens.runtime_config import load_environment
+
+load_environment(project_root)
 
 from fastapi import FastAPI, Request, status
-from cloudlens.core.database import DatabaseFactory
-
-# 注意：不要在这里调用 DatabaseFactory._adapters.clear()
-# 这会导致热重载时连接池泄漏，最终耗尽MySQL连接
-
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.docs import get_swagger_ui_html
 from fastapi.openapi.utils import get_openapi
@@ -49,8 +34,47 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-# 创建 FastAPI 应用
+from contextlib import asynccontextmanager
+import asyncio
+
+
+@asynccontextmanager
+async def lifespan(app):
+    from cloudlens.core.bill_sync import run_due
+    from cloudlens.core.services.renewal_watch import run_due as check_renewals
+
+    async def worker():
+        while True:
+            try:
+                await asyncio.to_thread(run_due)
+            except Exception as exc:
+                logger.error("Daily bill sync failed: %s", type(exc).__name__)
+            try:
+                await asyncio.to_thread(check_renewals)
+            except Exception as exc:
+                logger.error("Daily renewal watch failed: %s", type(exc).__name__)
+            try:
+                from cloudlens.core.enterprise_jobs import tick
+                await asyncio.to_thread(tick)
+            except Exception as exc:
+                logger.error("Enterprise scheduler failed: %s",type(exc).__name__)
+            try:
+                from cloudlens.core.backup_manager import scheduled_backup
+                await asyncio.to_thread(scheduled_backup)
+            except Exception as exc:
+                logger.error("Daily backup failed: %s", type(exc).__name__)
+            await asyncio.sleep(900)
+
+    task = asyncio.create_task(worker())
+    try:
+        yield
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
 app = FastAPI(
+    lifespan=lifespan,
     title="CloudLens API",
     description="云资源成本优化与分析平台 API",
     version="2.1.0",
@@ -79,84 +103,21 @@ app.add_middleware(
     expose_headers=["*"],
 )
 
-# 注册健康检查路由（优先级高，用于监控和K8s探针）
-try:
-    from web.backend.health import router as health_router
-    app.include_router(health_router)
-    logger.info("Health check router registered")
-except Exception as e:
-    logger.warning(f"Failed to register health router: {e}")
+# 必需路由加载失败时直接报告启动错误，避免健康检查通过但业务路由缺失。
+from web.backend.api import get_api_router
+from web.backend.api_auth import router as auth_router
+from web.backend.api_backup import router as backup_router
+from web.backend.health import router as health_router
 
-# 优先使用新的API结构（api/v1/）
-try:
-    from web.backend.api import api_router
-    app.include_router(api_router)
-    logger.info("✓ New API structure registered (api/v1/)")
-except Exception as e:
-    logger.warning(f"✗ Failed to register new API structure: {e}")
-    # 如果新结构失败，回退到旧的模块化结构
-    logger.info("Falling back to legacy module structure...")
-    
-    # 核心业务API模块（旧结构，作为后备）
-    api_modules = [
-        ("api_config", "配置和账号管理"),
-        ("api_cost", "成本分析"),
-        ("api_discounts", "折扣分析"),
-        ("api_resources", "资源管理"),
-        ("api_budgets", "预算管理"),
-        ("api_tags", "虚拟标签"),
-        ("api_dashboards", "仪表盘"),
-        ("api_security", "安全检查"),
-        ("api_optimization", "优化建议"),
-    ]
+from fastapi import Depends
+from web.backend.auth_middleware import require_admin
+from web.backend.enterprise import router as enterprise_router
 
-    for module_name, module_desc in api_modules:
-        try:
-            module = __import__(f"web.backend.{module_name}", fromlist=["router"])
-            router = getattr(module, "router")
-            app.include_router(router)
-            logger.info(f"✓ {module_desc} router registered ({module_name})")
-        except Exception as e:
-            logger.warning(f"✗ Failed to register {module_desc} router ({module_name}): {e}")
+# Legacy handlers use global account context. Tenant users have scoped routes only.
+app.include_router(get_api_router(), dependencies=[Depends(require_admin)])
+for router in (health_router, enterprise_router, auth_router, backup_router):
+    app.include_router(router)
 
-    # 扩展功能API模块（旧结构，作为后备）
-    try:
-        from web.backend.api_alerts import router as alerts_router
-        app.include_router(alerts_router)
-        logger.info("✓ Alerts router registered")
-    except Exception as e:
-        logger.warning(f"✗ Failed to register alerts router: {e}")
-
-    try:
-        from web.backend.api_cost_allocation import router as cost_allocation_router
-        app.include_router(cost_allocation_router)
-        logger.info("✓ Cost allocation router registered")
-    except Exception as e:
-        logger.warning(f"✗ Failed to register cost allocation router: {e}")
-
-    try:
-        from web.backend.api_ai_optimizer import router as ai_optimizer_router
-        app.include_router(ai_optimizer_router)
-        logger.info("✓ AI optimizer router registered")
-    except Exception as e:
-        logger.warning(f"✗ Failed to register AI optimizer router: {e}")
-
-# 认证和备份路由（不在v1目录，单独注册）
-try:
-    from web.backend.api_auth import router as auth_router
-    app.include_router(auth_router)
-    logger.info("✓ Auth router registered")
-except Exception as e:
-    logger.warning(f"✗ Failed to register auth router: {e}")
-
-try:
-    from web.backend.api_backup import router as backup_router
-    app.include_router(backup_router)
-    logger.info("✓ Backup router registered")
-except Exception as e:
-    logger.warning(f"✗ Failed to register backup router: {e}")
-
-# 业务路由只注册 api/v1。api.py 已删除，不再做同名回退导入。
 
 # OpenAPI 自定义配置
 def custom_openapi():

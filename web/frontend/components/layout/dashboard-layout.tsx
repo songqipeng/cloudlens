@@ -1,210 +1,319 @@
-"use client"
+"use client";
 
-import { ReactNode, useState } from "react"
-import Link from "next/link"
-import { usePathname } from "next/navigation"
-import { 
-    LayoutDashboard, 
-    Server, 
-    DollarSign, 
-    Shield, 
-    TrendingUp, 
-    FileText, 
-    Settings,
-    BarChart3,
-    Percent,
-    Wallet,
-    Menu,
-    X,
-    LogOut
-} from "lucide-react"
-import { AccountSelector } from "@/components/account-selector"
-import { useAccount } from "@/contexts/account-context"
-import { useLocale } from "@/contexts/locale-context"
-import { useAuth } from "@/contexts/auth-context"
+import { useEffect, useState, type ReactNode } from "react";
+import Link from "next/link";
+import { usePathname } from "next/navigation";
+import {
+  Star,
+  PanelLeft,
+  ChevronDown,
+  Calculator,
+  Activity,
+  BarChart3,
+  Bell,
+  Building2,
+  DollarSign,
+  FileText,
+  LayoutDashboard,
+  LineChart,
+  LogOut,
+  Percent,
+  PieChart,
+  Search,
+  Server,
+  Settings,
+  Shield,
+  Sparkles,
+  Tags,
+  TrendingUp,
+  Wallet,
+  type LucideIcon,
+} from "lucide-react";
+import { AccountSelector } from "@/components/account-selector";
+import { useAccount } from "@/contexts/account-context";
+import { useLocale } from "@/contexts/locale-context";
+import { useAuth } from "@/contexts/auth-context";
 
-interface DashboardLayoutProps {
-    children: ReactNode
-}
+import { Brand, ThemeSwitch } from "./identity";
+import { Command } from "./command";
+type Entry = [string, string, LucideIcon];
 
-export function DashboardLayout({ children }: DashboardLayoutProps) {
-    const pathname = usePathname()
-    const { currentAccount } = useAccount()
-    const { t, locale } = useLocale()
-    const { logout, user } = useAuth()
-    const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
+export function DashboardLayout({ children }: { children: ReactNode }) {
+  const pathname = usePathname();
+  const { currentAccount } = useAccount();
+  const { t, locale, setLocale } = useLocale();
+  const { logout, user } = useAuth();
+  const zh = locale === "zh";
+  const segment = pathname?.match(/^\/a\/([^/]+)/)?.[1];
+  const base = segment
+    ? "/a/" + segment
+    : currentAccount
+      ? "/a/" + encodeURIComponent(currentAccount)
+      : "";
+  const sections: [string, Entry[]][] = [
+    [
+      zh ? "管理驾驶舱" : "Overview",
+      [
+        ["/", t.nav.dashboard, LayoutDashboard],
+        [
+          "/custom-dashboards",
+          zh ? "自定义看板" : "Custom dashboards",
+          BarChart3,
+        ],
+      ],
+    ],
+    [
+      zh ? "成本洞察" : "Cost insights",
+      [
+        ["/cost", t.nav.costAnalysis, DollarSign],
+        ["/cost/explorer", zh ? "成本透视" : "Cost explorer", Search],
+        ["/cost/attribution", zh ? "成本归因" : "Cost drivers", Activity],
+        ["/cost-trend", zh ? "成本趋势" : "Cost trends", LineChart],
+        ["/discounts", t.nav.discountAnalysis, Percent],
+        ["/discounts-advanced", zh ? "折扣趋势" : "Discount trends", LineChart],
+      ],
+    ],
+    [
+      zh ? "资源中心" : "Resources",
+      [
+        ["/resources", t.nav.resources, Server],
+        ["/virtual-tags", t.nav.virtualTags, Tags],
+        ["/security", t.nav.security, Shield],
+        ["/alerts", t.nav.alerts, Bell],
+      ],
+    ],
+    [
+      zh ? "降本中心" : "Savings",
+      [["/optimization", t.nav.optimization, TrendingUp]],
+    ],
+    [
+      zh ? "财务中心" : "Finance",
+      [
+        [
+          "/operations",
+          zh ? "经营分析与月结" : "Planning and close",
+          Calculator,
+        ],
+        ["/reports", t.nav.reports, FileText],
+        ["/budgets", t.nav.budget, Wallet],
+        ["/cost-allocation", t.nav.costAllocation, PieChart],
+      ],
+    ],
+    [
+      zh ? "AI 决策中心" : "Intelligence",
+      [
+        ["/ai-optimizer", t.nav.aiOptimizer, Sparkles],
+        ["/enterprise?view=ai", zh ? "决策分析" : "Decision center", Activity],
+      ],
+    ],
+    [
+      zh ? "系统管理" : "Administration",
+      [
+        ["/enterprise", zh ? "企业工作台" : "Enterprise", Building2],
+        ["/settings", t.nav.settings, Settings],
+      ],
+    ],
+  ];
+  const title = zh ? "主导航" : "Main navigation";
 
-    // currentAccount 可能在首次渲染时还没从 /a/[account]/layout 同步进来
-    // 优先从 URL 推断，避免侧边栏链接瞬间指向旧路由
-    const accountFromPath = (() => {
-        if (!pathname?.startsWith("/a/")) return null
-        const parts = pathname.split("/").filter(Boolean) // ["a", "{account}", ...]
-        if (parts.length >= 2 && parts[0] === "a" && parts[1]) return decodeURIComponent(parts[1])
-        return null
-    })()
-
-    const effectiveAccount = currentAccount || accountFromPath
-    const base = effectiveAccount ? `/a/${encodeURIComponent(effectiveAccount)}` : ""
-    const accountHref = (href: string) => {
-        if (!base) return href
-        if (href === "/") return base
-        return `${base}${href}`
-    }
-    
-    const navItems = [
-        { href: "/", label: t.nav.dashboard, icon: LayoutDashboard },
-        { href: "/resources", label: t.nav.resources, icon: Server },
-        { href: "/cost", label: t.nav.costAnalysis, icon: DollarSign },
-        { href: "/budgets", label: t.nav.budget, icon: Wallet },
-        // { href: "/custom-dashboards", label: t.nav.customDashboards, icon: LayoutDashboard }, // 暂时屏蔽
-        { href: "/discounts", label: t.nav.discountAnalysis, icon: Percent },
-        { href: "/virtual-tags", label: t.nav.virtualTags, icon: BarChart3 },
-        { href: "/security", label: t.nav.security, icon: Shield },
-        { href: "/optimization", label: t.nav.optimization, icon: TrendingUp },
-        { href: "/reports", label: t.nav.reports, icon: FileText },
-        { href: "/settings", label: t.nav.settings, icon: Settings },
-    ]
-    
-    return (
-        <div className="min-h-screen bg-background text-foreground font-sans">
-            {/* 移动端顶部导航栏 */}
-            <header className="lg:hidden fixed top-0 left-0 right-0 h-14 bg-[rgba(15,15,20,0.95)] backdrop-blur-[20px] border-b border-[rgba(255,255,255,0.08)] z-50 flex items-center justify-between px-4">
-                <div className="flex items-center gap-2">
-                    <div className="w-8 h-8 rounded-lg bg-primary flex items-center justify-center">
-                        <BarChart3 className="w-4 h-4 text-white" />
-                    </div>
-                    <span className="font-semibold text-foreground">CloudLens</span>
-                </div>
-                <button
-                    onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-                    className="p-2 rounded-lg hover:bg-[rgba(255,255,255,0.1)] transition-colors"
-                    aria-label="Toggle menu"
-                >
-                    {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
-                </button>
-            </header>
-
-            {/* 移动端抽屉式菜单 */}
-            {mobileMenuOpen && (
-                <div className="lg:hidden fixed inset-0 z-40">
-                    {/* 背景遮罩 */}
-                    <div 
-                        className="absolute inset-0 bg-black/50 backdrop-blur-sm"
-                        onClick={() => setMobileMenuOpen(false)}
-                    />
-                    {/* 菜单内容 */}
-                    <aside className="absolute top-14 left-0 right-0 bottom-0 bg-[rgba(15,15,20,0.98)] overflow-y-auto animate-fade-in">
-                        <nav className="p-4 space-y-1">
-                            {navItems.map(item => {
-                                const Icon = item.icon
-                                const href = accountHref(item.href)
-                                const isActive = pathname === href ||
-                                                (item.href !== "/" && pathname?.startsWith(href))
-                                
-                                return (
-                                    <Link
-                                        key={item.href}
-                                        href={href}
-                                        onClick={() => setMobileMenuOpen(false)}
-                                        className={`group relative flex items-center gap-3 px-4 py-3 rounded-lg text-sm font-medium transition-all duration-200 ${
-                                            isActive
-                                                ? "bg-primary/15 text-primary border-l-2 border-l-primary"
-                                                : "text-muted-foreground hover:text-foreground hover:bg-[rgba(255,255,255,0.05)]"
-                                        }`}
-                                    >
-                                        <Icon className={`h-5 w-5 ${isActive ? "text-primary" : ""}`} />
-                                        <span className="flex-1">{item.label}</span>
-                                    </Link>
-                                )
-                            })}
-                        </nav>
-                        <div className="p-4 border-t border-[rgba(255,255,255,0.08)]">
-                            <AccountSelector />
-                        </div>
-                        {/* 退出登录按钮 - 移动端 */}
-                        <div className="p-4 border-t border-[rgba(255,255,255,0.08)]">
-                            <button
-                                onClick={logout}
-                                className="w-full flex items-center gap-3 px-4 py-3 rounded-lg text-sm font-medium text-red-400 hover:bg-red-500/10 transition-all duration-200"
-                            >
-                                <LogOut className="h-5 w-5" />
-                                <span>{locale === 'zh' ? '退出登录' : 'Sign Out'}</span>
-                                {user && <span className="ml-auto text-xs text-muted-foreground">({user.username})</span>}
-                            </button>
-                        </div>
-                    </aside>
-                </div>
-            )}
-
-            {/* Finout 风格侧边栏 - 仅桌面端显示 */}
-            <aside className="fixed left-0 top-0 w-72 h-screen border-r border-[rgba(255,255,255,0.08)] bg-[rgba(15,15,20,0.95)] backdrop-blur-[20px] hidden lg:block z-40 overflow-y-auto">
-                <div className="p-6 h-full flex flex-col">
-                    {/* Logo - Finout 风格：简洁 */}
-                    <div className="mb-6 pb-6 border-b border-[rgba(255,255,255,0.08)]">
-                        <div className="flex items-center gap-3">
-                            <div className="w-10 h-10 rounded-lg bg-primary flex items-center justify-center">
-                                <BarChart3 className="w-5 h-5 text-white" />
-                            </div>
-                            <div className="flex-1 min-w-0">
-                                <h1 className="text-lg font-bold tracking-tight text-foreground">CloudLens</h1>
-                                <p className="text-xs text-muted-foreground truncate">{locale === 'zh' ? '多云资源治理平台' : 'Multi-Cloud Resource Governance Platform'}</p>
-                            </div>
-                        </div>
-                    </div>
-                    
-                    {/* Navigation - Finout 风格：简洁清晰 */}
-                    <nav className="space-y-1 flex-1 py-4">
-                        {navItems.map(item => {
-                            const Icon = item.icon
-                            const href = accountHref(item.href)
-                            const isActive = pathname === href ||
-                                            (item.href !== "/" && pathname?.startsWith(href))
-                            
-                            return (
-                                <Link
-                                    key={item.href}
-                                    href={href}
-                                    className={`group relative flex items-center gap-3 px-4 py-2.5 rounded-lg text-sm font-medium transition-all duration-200 ${
-                                        isActive
-                                            ? "bg-primary/15 text-primary border-l-2 border-l-primary"
-                                            : "text-muted-foreground hover:text-foreground hover:bg-[rgba(255,255,255,0.05)]"
-                                    }`}
-                                >
-                                    <Icon className={`h-4 w-4 ${isActive ? "text-primary" : ""}`} />
-                                    <span className="flex-1">{item.label}</span>
-                                </Link>
-                            )
-                        })}
-                    </nav>
-                    
-                    {/* Footer - Finout 风格：简洁 */}
-                    <div className="mt-auto pt-6 border-t border-[rgba(255,255,255,0.08)] space-y-4">
-                        {/* 账号选择器 */}
-                        <AccountSelector />
-                        
-                        {/* 退出登录按钮 - 桌面端 */}
-                        <button
-                            onClick={logout}
-                            className="w-full flex items-center gap-3 px-4 py-2.5 rounded-lg text-sm font-medium text-muted-foreground hover:text-red-400 hover:bg-red-500/10 transition-all duration-200"
-                        >
-                            <LogOut className="h-4 w-4" />
-                            <span>{locale === 'zh' ? '退出登录' : 'Sign Out'}</span>
-                            {user && <span className="ml-auto text-xs opacity-60">({user.username})</span>}
-                        </button>
-                    </div>
-                </div>
-            </aside>
-
-            {/* Main Content - Finout 风格：更大的内容区域 */}
-            <main className="lg:ml-72 min-h-screen pt-14 lg:pt-0">
-                {children}
-            </main>
+  const groups = sections.map(([group, links]) => ({
+    group,
+    items: links.map(([path, name, Icon]) => {
+      const url = path.startsWith("/enterprise")
+        ? path +
+          (path.includes("?") ? "&" : "?") +
+          "account=" +
+          encodeURIComponent(currentAccount || "")
+        : path === "/"
+          ? base || "/"
+          : base + path;
+      return {
+        path,
+        name,
+        Icon,
+        group,
+        url,
+        active:
+          pathname === url ||
+          (["/resources", "/settings", "/custom-dashboards"].includes(path) &&
+            pathname.startsWith(url + "/")),
+      };
+    }),
+  }));
+  const all = groups.flatMap((g) => g.items);
+  const current = all.find((l) => l.active);
+  const key = "cl-nav:" + user?.username;
+  const [pins, pin] = useState<string[]>([]),
+    [folds, fold] = useState<string[]>([]),
+    [mini, shrink] = useState(false);
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(key) || "{}");
+      if (Array.isArray(saved.pins)) pin(saved.pins);
+      if (Array.isArray(saved.folds)) fold(saved.folds);
+      shrink(!!saved.mini);
+    } catch {}
+  }, [key]);
+  function save(p = pins, f = folds, m = mini) {
+    pin(p);
+    fold(f);
+    shrink(m);
+    try {
+      localStorage.setItem(key, JSON.stringify({ pins: p, folds: f, mini: m }));
+    } catch {}
+  }
+  const flip = (list: string[], s: string) =>
+    list.includes(s) ? list.filter((k) => k !== s) : [...list, s];
+  const pinned = current && pins.includes(current.path);
+  const fav = pinned
+    ? zh
+      ? "取消收藏"
+      : "Unpin"
+    : zh
+      ? "收藏当前页面"
+      : "Pin page";
+  const collapse = mini
+    ? zh
+      ? "展开导航"
+      : "Expand navigation"
+    : zh
+      ? "收起导航"
+      : "Collapse navigation";
+  const navLink = (
+    { path, name, url, Icon, active }: (typeof all)[number],
+    favorite = false,
+  ) => (
+    <Link
+      key={path}
+      prefetch={false}
+      href={url}
+      title={name}
+      aria-label={favorite ? (zh ? "收藏 · " : "Pinned · ") + name : name}
+      aria-current={active && !favorite ? "page" : undefined}
+    >
+      <Icon size={16} />
+      {!mini && name}
+    </Link>
+  );
+  return (
+    <div className="cl-shell" data-mini={mini}>
+      <aside className="cl-rail">
+        <div className="cl-logo">
+          <Brand />
+          {!mini && (
+            <button onClick={() => setLocale(zh ? "en" : "zh")}>
+              {zh ? "EN" : "中文"}
+            </button>
+          )}
         </div>
-    )
+        {!mini && (
+          <div className="cl-account">
+            <AccountSelector />
+          </div>
+        )}
+        <nav aria-label={title}>
+          {!!pins.length && (
+            <div>
+              <h2>
+                <Star size={12} />
+                {zh ? "我的收藏" : "Pinned"}
+              </h2>
+              {all
+                .filter((l) => pins.includes(l.path))
+                .map((l) => navLink(l, true))}
+            </div>
+          )}
+          {groups.map(({ group, items }) => {
+            const id = items[0].path;
+            const closed =
+              !mini && folds.includes(id) && !items.some((x) => x.active);
+            return (
+              <div key={group}>
+                {!mini && (
+                  <button
+                    className="cl-group"
+                    aria-expanded={!closed}
+                    disabled={items.some((x) => x.active)}
+                    onClick={() => save(pins, flip(folds, id))}
+                  >
+                    {group}
+                    <ChevronDown
+                      size={13}
+                      className={closed ? "-rotate-90" : ""}
+                    />
+                  </button>
+                )}
+                {!closed && items.map((l) => navLink(l))}
+              </div>
+            );
+          })}
+        </nav>
+        <button
+          className="cl-logout"
+          title={zh ? "退出登录" : "Sign Out"}
+          onClick={logout}
+        >
+          <LogOut size={16} />
+          {!mini && (
+            <>
+              {zh ? "退出登录" : "Sign Out"}
+              <span>{user?.username}</span>
+            </>
+          )}
+        </button>
+      </aside>
+      <div className="min-w-0 flex-1">
+        <header className="cl-top">
+          <button
+            title={collapse}
+            aria-label={collapse}
+            className="cl-icon"
+            onClick={() => save(pins, folds, !mini)}
+          >
+            <PanelLeft size={18} />
+          </button>
+          {current && (
+            <>
+              <span className="cl-crumb">{current.group}　/</span>
+              <strong>{current.name}</strong>
+              <button
+                className="cl-icon"
+                title={fav}
+                aria-label={fav}
+                aria-pressed={!!pinned}
+                onClick={() => save(flip(pins, current.path))}
+              >
+                <Star size={16} fill={pinned ? "#f59e0b" : "none"} />
+              </button>
+            </>
+          )}
+          {mini && (
+            <button
+              className="max-w-32 truncate text-muted-foreground"
+              title={currentAccount || ""}
+              onClick={() => save(pins, folds, false)}
+            >
+              {currentAccount}
+            </button>
+          )}
+          <Command
+            links={all}
+            base={base}
+            account={currentAccount || ""}
+            zh={zh}
+          />
+          <ThemeSwitch zh={zh} />
+          <Link
+            className="cl-icon"
+            aria-label={zh ? "查看告警" : "View alerts"}
+            href={base + "/alerts"}
+          >
+            <Bell size={17} />
+          </Link>
+          <div id="cl-assistant" />
+        </header>
+        <main className="cl-main">{children}</main>
+      </div>
+    </div>
+  );
 }
-
-
-
-
-
-

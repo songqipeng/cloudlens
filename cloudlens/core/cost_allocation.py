@@ -67,6 +67,13 @@ class AllocationResult:
     created_at: Optional[datetime] = None
 
 
+def _as_datetime(value) -> Optional[datetime]:
+    """MySQL 驱动返回 datetime，文本列返回 ISO 字符串。"""
+    if not value or isinstance(value, datetime):
+        return value or None
+    return datetime.fromisoformat(value)
+
+
 class CostAllocationStorage:
     """成本分配存储管理（支持SQLite和MySQL）"""
     
@@ -103,15 +110,8 @@ class CostAllocationStorage:
         return "%s" if self.db_type == "mysql" else "?"
     
     def _init_database(self):
-        """初始化数据库（延迟执行，避免导入时连接MySQL）"""
-        if self.db_type == "mysql":
-            # MySQL表结构已在init_mysql_schema.sql中创建
-            # 延迟检查，避免导入时连接
-            pass
-        else:
-            # SQLite表结构（立即创建，因为SQLite是本地文件）
-            # 分配规则表
-            self._get_db().execute("""
+        """先建规则表，再建依赖它的分配结果表。"""
+        self._get_db().execute("""
             CREATE TABLE IF NOT EXISTS allocation_rules (
                 id VARCHAR(255) PRIMARY KEY,
                 name VARCHAR(255) NOT NULL,
@@ -287,13 +287,18 @@ class CostAllocationStorage:
         self,
         rule_id: Optional[str] = None,
         period: Optional[str] = None,
-        limit: int = 100
+        limit: int = 100,
+        account_id: Optional[str] = None,
     ) -> List[AllocationResult]:
         """列出分配结果"""
         placeholder = self._get_placeholder()
         query = "SELECT * FROM allocation_results WHERE 1=1"
         params = []
         
+        if account_id:
+            query += f" AND rule_id IN (SELECT id FROM allocation_rules WHERE account_id = {placeholder})"
+            params.append(account_id)
+
         if rule_id:
             query += f" AND rule_id = {placeholder}"
             params.append(rule_id)
@@ -324,8 +329,8 @@ class CostAllocationStorage:
                 allocation_targets=row.get('allocation_targets'),
                 allocation_weights=row.get('allocation_weights'),
                 enabled=bool(row.get('enabled', 0)),
-                created_at=datetime.fromisoformat(row['created_at']) if row.get('created_at') else None,
-                updated_at=datetime.fromisoformat(row['updated_at']) if row.get('updated_at') else None
+                created_at=_as_datetime(row.get("created_at")),
+                updated_at=_as_datetime(row.get("updated_at"))
             )
         else:
             return AllocationRule(
@@ -340,8 +345,8 @@ class CostAllocationStorage:
                 allocation_targets=row[8],
                 allocation_weights=row[9],
                 enabled=bool(row[10]),
-                created_at=datetime.fromisoformat(row[11]) if row[11] else None,
-                updated_at=datetime.fromisoformat(row[12]) if row[12] else None
+                created_at=_as_datetime(row[11]),
+                updated_at=_as_datetime(row[12])
             )
     
     def _row_to_result(self, row) -> AllocationResult:
@@ -356,7 +361,7 @@ class CostAllocationStorage:
                 allocated_cost=float(row.get('allocated_cost', 0)),
                 unallocated_cost=float(row.get('unallocated_cost', 0)),
                 allocations=row.get('allocations'),
-                created_at=datetime.fromisoformat(row['created_at']) if row.get('created_at') else None
+                created_at=_as_datetime(row.get("created_at"))
             )
         else:
             return AllocationResult(
@@ -368,7 +373,7 @@ class CostAllocationStorage:
                 allocated_cost=float(row[5] or 0),
                 unallocated_cost=float(row[6] or 0),
                 allocations=row[7],
-                created_at=datetime.fromisoformat(row[8]) if row[8] else None
+                created_at=_as_datetime(row[8])
             )
 
 
